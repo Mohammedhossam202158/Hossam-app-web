@@ -18,4 +18,26 @@
 **تعديل الشريط العلوي (واجهة فقط، بعد المرحلة 8):** `app/ui_account_bar.py` + `MainWindow` (انظر CLAUDE.md)؛ `tests.test_topbar_design` 7/7. بانتظار مراجعة المستخدم للشكل.
 **المرحلة 9 ✔:** 614 اختبارًا، لا فشل جديد مقارنة بالأصل (24 فشلًا قديمًا فقط، مفصّلة في CLAUDE.md)؛ جُرّبت نسخة من القاعدة الفعلية (24→25) وكل الصفحات تعمل.
 **إضافة «عرض حساب شخص 👤» (للمدير، قراءة فقط):** `viewscope` (`_VIEW_AS` في الذاكرة) + `honor_view_as` في مركز المتابعة والتوزيعات + `ui_scope.py`؛ بلا ترحيل. اختبارات: `tests.test_view_as_account` 15/15.
-**الخطوة التالية:** لا شيء معلّق؛ انتظار ملاحظات المستخدم أو مهام جديدة (ترحيل جديد = 26).
+**الخطوة التالية:** لا شيء معلّق؛ انتظار ملاحظات المستخدم أو مهام جديدة (ترحيل جديد = 30).
+
+---
+
+## نسخة الويب المحلية (Localhost Only — 127.0.0.1) + قواعد الـ Handover مع AI Studio
+
+- **الوضع الحالي على فرع `main` (`https://github.com/AshramGitHub/Hossam-app`):**
+  - **طبقة المنطق وقاعدة البيانات (`app/`):** Python + SQLAlchemy + SQLite (`LATEST = 29`) هي **المصدر الوحيد للحقيقة (Single Source of Truth)** لكل البيانات، الصلاحيات، سجل العمليات، التوزيعات، الزيارات، الطلعات، والنسخ الاحتياطي.
+  - **نسخة الويب المحلية (`web/` + `run_web.py` + `run_web.bat`):** تعمل بـ FastAPI + Uvicorn حصراً على `http://127.0.0.1:8000` بدون إنترنت 100% (لا CDN ولا روابط خارجية)، مع عزل جلسات المستخدمين (`security.request_user` و`viewscope.request_view_as`) و`check_same_thread=False`.
+  - **نسخة سطح المكتب (`main.py` + `app/ui*.py`):** ما زالت موجودة وسليمة بالكامل بالتوازي.
+  - **الاختبارات:** `tests/test_web_localhost.py` (4/4) + `tests/test_security_hardening.py` (9/9) + `tests/test_view_as_account.py` (`TestViewAs` 9/9).
+
+### قواعد مهمّة لتجنّب التعارض مع Google AI Studio (مهم جداً قبل أي دمج)
+1. **ممنوع استبدال الـ Backend أو قاعدة البيانات بـ Node.js / Express:**
+   - بيئة AI Studio تبني تطبيقات Node.js/Express تلقائياً لأنها لا تشغّل Python/SQLAlchemy. أي إعادة كتابة للـ Backend أو الـ Data Layer بـ Node.js ستتعارض مع مخطط SQLite (`v29`)، التريجرز (`LOG_NO_UPDATE_SQL` / `DIST_EVENTS_NO_UPDATE_SQL`)، دوال البحث العربي (`ar_norm`/`ar_nat`)، وتشفير كلمات المرور (`pbkdf2_sha256`).
+2. **الاستخدام الآمن لـ AI Studio = واجهة أمامية (UI/UX) فقط وعلى فرع مستقل:**
+   - أي شغل قادم من AI Studio يُوضع على فرع منفصل (مثل `ai-studio-ui`) ولا يُدفع مباشرةً على `main`.
+   - عند اعتماد تصميم واجهة من AI Studio: نأخذ فقط الواجهة الأمامية (HTML/CSS/JS أو ملفات البناء الثابتة بعد التأكد من خلوّها من أي روابط CDN خارجية) ونربطها بنقاط `/api/*` الموجودة في `web/server.py`، **ونستبعد تماماً** أي كود Node.js / Express أو طبقة بيانات بديلة.
+3. **قاعدة التشغيل المحلي الصارم (Offline Localhost):**
+   - السيرفر يربط دائماً على `127.0.0.1` فقط (وليس `0.0.0.0`) مع فحص `Host` في `web/server.py`.
+   - كل الخطوط (`app/resources/fonts/Cairo.ttf`) والأيقونات والملفات الثابتة (`web/static/`) محلية 100% بدون أي اتصال بالإنترنت.
+4. **قبل أي تعديل جديد:**
+   - تشغيل `.\.venv\Scripts\python.exe -m unittest tests.test_web_localhost tests.test_security_hardening -v` والتأكد من عدم إضافة `data/` أو `logs/` أو `storage.json` إلى Git.
