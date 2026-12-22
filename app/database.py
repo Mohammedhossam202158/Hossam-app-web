@@ -109,7 +109,7 @@ class db_lock:
         return False
 
 
-_engine_kwargs = {"connect_args": {"timeout": 30}}
+_engine_kwargs = {"connect_args": {"timeout": 30, "check_same_thread": False}}
 if STORAGE_IS_NETWORK:
     from sqlalchemy.pool import NullPool
     _engine_kwargs["poolclass"] = NullPool          # لا اتصالات مفتوحة محفوظة: كل عملية تفتح القاعدة من جديد (أأمن على الشبكة)

@@ -1,0 +1,1024 @@
+"""خادم الويب المحلي (FastAPI + Uvicorn) على 127.0.0.1 فقط وبدون إنترنت.
+
+يعيد استخدام طبقة المنطق وقاعدة البيانات في app/ بالكامل مع عزل جلسات المستخدمين
+لكل طلب HTTP عبر security.request_user وviewscope.request_view_as.
+"""
+from __future__ import annotations
+
+import mimetypes
+import re
+import secrets
+import shutil
+import tempfile
+import threading
+from contextlib import asynccontextmanager
+from dataclasses import asdict, is_dataclass
+from datetime import date, datetime, time as dtime
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from app import (
+    attachment_store as astore,
+    crew_report,
+    database as db,
+    distribution,
+    favorites,
+    follow_report,
+    links,
+    reports,
+    security,
+    services as sv,
+    viewscope,
+    visits,
+    voyages,
+)
+from app.security import AppError, CurrentUser, PermissionDenied
+
+WEB_DIR = Path(__file__).resolve().parent
+STATIC_DIR = WEB_DIR / "static"
+RESOURCES_DIR = db.BASE_DIR / "app" / "resources"
+
+COOKIE_NAME = "cs_local_session"
+_ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "testserver"}
+_SESSIONS_LOCK = threading.Lock()
+_SESSIONS: dict[str, dict[str, Any]] = {}
+_RESTORE_LOCK = threading.Lock()
+
+
+# ---------------------------------------------------------------- Helpers
+def _iso(val: Any) -> Any:
+    if isinstance(val, datetime):
+        return val.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(val, date):
+        return val.isoformat()
+    if isinstance(val, dtime):
+        return val.strftime("%H:%M")
+    if isinstance(val, Path):
+        return str(val)
+    if is_dataclass(val) and not isinstance(val, type):
+        return _clean(asdict(val))
+    if isinstance(val, dict):
+        return {str(k): _clean(v) for k, v in val.items()}
+    if isinstance(val, (list, tuple, set, frozenset)):
+        return [_clean(v) for v in val]
+    return val
+
+
+_clean = _iso
+
+
+def _parse_date(val: str | None) -> date | None:
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        return date.fromisoformat(s[:10])
+    except ValueError as exc:
+        raise AppError(f"تاريخ غير صحيح: {s}") from exc
+
+
+def _parse_dt(val: str | None) -> datetime | None:
+    if not val:
+        return None
+    s = str(val).strip().replace("T", " ")
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(s)
+    except ValueError as exc:
+        raise AppError(f"تاريخ ووقت غير صحيح: {s}") from exc
+
+
+def _parse_time(val: str | None) -> dtime | None:
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    for fmt in ("%H:%M:%S", "%H:%M"):
+        try:
+            return datetime.strptime(s, fmt).time()
+        except ValueError:
+            continue
+    raise AppError(f"وقت غير صحيح: {s}")
+
+
+def _parse_bool(val: str | bool | None) -> bool | None:
+    if val is None or val == "":
+        return None
+    if isinstance(val, bool):
+        return val
+    low = str(val).strip().lower()
+    if low in ("1", "true", "yes", "on"):
+        return True
+    if low in ("0", "false", "no", "off"):
+        return False
+    return None
+
+
+def _session_data(request: Request) -> tuple[str | None, dict[str, Any] | None]:
+    tok = request.cookies.get(COOKIE_NAME)
+    if not tok:
+        return None, None
+    with _SESSIONS_LOCK:
+        entry = _SESSIONS.get(tok)
+    if not entry:
+        return None, None
+    # Refresh user active/role state from DB so role changes or deactivation apply immediately
+    uid = entry.get("user_id")
+    with db.Session() as s:
+        u = s.get(db.User, uid)
+        if u is None or not u.is_active:
+            with _SESSIONS_LOCK:
+                _SESSIONS.pop(tok, None)
+            return None, None
+        cu = CurrentUser(u.id, u.username, u.full_name or "", u.role, u.person_id, u.branch_id)
+    return tok, {"user": cu, "view_as": entry.get("view_as")}
+
+
+def _create_session(user: CurrentUser) -> str:
+    tok = secrets.token_urlsafe(32)
+    with _SESSIONS_LOCK:
+        _SESSIONS[tok] = {"user_id": user.id, "view_as": None}
+    return tok
+
+
+def _set_cookie(resp: Response, token: str) -> None:
+    resp.set_cookie(
+        key=COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        secure=False,  # localhost http://127.0.0.1
+        path="/",
+    )
+
+
+def _clear_cookie(resp: Response) -> None:
+    resp.delete_cookie(key=COOKIE_NAME, path="/")
+
+
+def _record_dict(rec, wf=None, fav_marks: list[dict] | None = None) -> dict[str, Any]:
+    atts = []
+    for a in getattr(rec, "attachments", []) or []:
+        atts.append({
+            "id": a.id,
+            "file_name": a.file_name or "",
+            "description": getattr(a, "description", "") or "",
+            "kind": getattr(a, "kind", "link") or "link",
+            "store": getattr(a, "store", "") or "",
+            "display_path": astore.display(a),
+            "is_url": links.is_url(astore.display(a)),
+        })
+    wf_out = None
+    if wf is not None:
+        wf_out = {
+            "response": _clean(wf.response),
+            "tasks": _clean(wf.tasks),
+            "resp_tasks": _clean(wf.resp_tasks),
+            "responsible": wf.responsible,
+            "responsible_with_replies": wf.responsible_with_replies,
+            "targets": _clean(wf.targets),
+            "intended": wf.intended,
+            "directed": wf.directed,
+            "recipients": wf.recipients,
+            "links": wf.links,
+            "link_items": _clean(wf.link_items),
+        }
+    return {
+        "id": rec.id,
+        "type": rec.type,
+        "number": rec.number or "",
+        "title": rec.title or "",
+        "date": _iso(getattr(rec, "date", None)),
+        "correspondence_date": _iso(getattr(rec, "date", None)),
+        "received_at": _iso(getattr(rec, "received_at", None)),
+        "received_time": _iso(getattr(rec, "received_time", None)),
+        "party": rec.party or "",
+        "department": rec.department or "",
+        "status": rec.status or "",
+        "notes": rec.notes or "",
+        "is_copy": bool(getattr(rec, "is_copy", False)),
+        "seen_by_co": bool(getattr(rec, "seen_by_co", False)),
+        "seen_by_co_at": _iso(getattr(rec, "seen_at", None)),
+        "origin_entity_id": getattr(rec, "origin_entity_id", None),
+        "recipient_entity_id": getattr(rec, "recipient_entity_id", None),
+        "receiving_entity_id": getattr(rec, "receiving_entity_id", None),
+        "intended_entity_id": getattr(rec, "intended_entity_id", None),
+        "department_id": getattr(rec, "department_id", None),
+        "response_required": bool(getattr(rec, "response_required", False)),
+        "response_immediate": bool(getattr(rec, "response_immediate", False)),
+        "response_deadline": _iso(getattr(rec, "response_deadline", None)),
+        "response_status": getattr(rec, "response_status", "pending") or "pending",
+        "presentation_required": bool(getattr(rec, "presentation_required", False)),
+        "presentation_immediate": bool(getattr(rec, "presentation_immediate", False)),
+        "presentation_deadline": _iso(getattr(rec, "presentation_deadline", None)),
+        "created_by": getattr(rec, "created_by", "") or "",
+        "updated_at": _iso(getattr(rec, "updated_at", None)),
+        "attachments": atts,
+        "wf": wf_out,
+        "favorites": fav_marks or [],
+    }
+
+
+def _safe_filename(name: str) -> str:
+    base = Path(name or "file").name
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", base).strip(" .")
+    return cleaned or "attachment"
+
+
+def _printable_html(inner_html: str, title: str) -> str:
+    """تغليف HTML التقرير بأزرار طباعة/حفظ PDF محلية (بدون أي مكتبات خارجية)."""
+    bar = (
+        '<div class="no-print" style="position:sticky;top:0;z-index:99;background:#0f172a;color:#fff;'
+        'padding:10px 18px;display:flex;gap:10px;align-items:center;justify-content:space-between;'
+        'font-family:Cairo,Tahoma,sans-serif;direction:rtl">'
+        f'<strong>{title}</strong>'
+        '<div style="display:flex;gap:8px">'
+        '<button onclick="window.print()" style="background:#2563eb;color:#fff;border:0;border-radius:8px;'
+        'padding:8px 16px;font-weight:700;cursor:pointer;font-family:inherit">🖨️ طباعة / حفظ PDF</button>'
+        '<button onclick="window.close()" style="background:#334155;color:#fff;border:0;border-radius:8px;'
+        'padding:8px 14px;cursor:pointer;font-family:inherit">إغلاق</button>'
+        '</div></div>'
+        '<style>@media print{.no-print{display:none!important;}}</style>'
+    )
+    if "<body" in inner_html.lower():
+        return re.sub(r"(<body[^>]*>)", r"\1" + bar, inner_html, count=1, flags=re.IGNORECASE)
+    return bar + inner_html
+
+
+# ---------------------------------------------------------------- App & Middleware
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    sv.init_app()
+    yield
+
+
+app = FastAPI(
+    title="نظام إدارة المكاتبات والإشارات (محلي)",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=_lifespan,
+)
+
+
+@app.middleware("http")
+async def _local_security_and_session_middleware(request: Request, call_next):
+    # 1) منع أي طلب من Host غير محلي (حماية ضد DNS Rebinding والوصول الخارجي)
+    host_hdr = (request.headers.get("host") or "").strip().lower()
+    host_only = host_hdr.split(":")[0] if not host_hdr.startswith("[") else host_hdr.split("]")[0] + "]"
+    if host_only and host_only not in _ALLOWED_HOSTS:
+        return JSONResponse({"detail": "الوصول مسموح محلياً فقط عبر 127.0.0.1."}, status_code=403)
+
+    # 2) ربط جلسة المستخدم الحالي ووضع view_as بهذا الطلب فقط
+    tok, sess = _session_data(request)
+    request.state.session_token = tok
+    user = sess["user"] if sess else None
+    view_as_id = sess["view_as"] if sess else None
+
+    with security.request_user(user), viewscope.request_view_as(view_as_id):
+        try:
+            response = await call_next(request)
+        except PermissionDenied as exc:
+            status = 401 if security.current() is None else 403
+            response = JSONResponse({"detail": str(exc)}, status_code=status)
+        except AppError as exc:
+            response = JSONResponse({"detail": str(exc)}, status_code=400)
+
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    return response
+
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+if RESOURCES_DIR.exists():
+    app.mount("/resources", StaticFiles(directory=str(RESOURCES_DIR)), name="resources")
+
+
+@app.get("/", response_class=HTMLResponse)
+def index_page():
+    html_path = STATIC_DIR / "index.html"
+    if not html_path.exists():
+        return HTMLResponse("<h1>واجهة النظام غير موجودة</h1>", status_code=500)
+    return HTMLResponse(html_path.read_text(encoding="utf-8"))
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "mode": "localhost-offline"}
+
+
+# ---------------------------------------------------------------- Auth & Scope
+@app.get("/api/bootstrap")
+def api_bootstrap():
+    has_u = sv.has_users()
+    me = security.current()
+    if me is None:
+        return {
+            "has_users": has_u,
+            "authenticated": False,
+            "user": None,
+            "roles": security.ROLES,
+            "statuses": ["قيد المتابعة", "مغلق", "مؤرشف"],
+        }
+    perms = {k: security.can(k) for k in security.PERMISSIONS}
+    return {
+        "has_users": has_u,
+        "authenticated": True,
+        "user": {
+            "id": me.id,
+            "username": me.username,
+            "full_name": me.full_name,
+            "role": me.role,
+            "role_label": security.ROLES.get(me.role, me.role),
+            "person_id": me.person_id,
+            "branch_id": me.branch_id,
+        },
+        "permissions": perms,
+        "is_commander": sv.is_current_commander(),
+        "view_mode": viewscope.get_mode(),
+        "view_mode_labels": viewscope.LABELS,
+        "account_info": viewscope.account_info(),
+        "view_as": viewscope.view_as_info(),
+        "unread_notifications": sv.notification_count(),
+        "roles": security.ROLES,
+        "statuses": ["قيد المتابعة", "مغلق", "مؤرشف"],
+    }
+
+
+@app.post("/api/auth/first-run")
+def api_first_run(payload: dict[str, Any]):
+    username = str(payload.get("username") or "").strip()
+    full_name = str(payload.get("full_name") or "").strip()
+    password = str(payload.get("password") or "")
+    sv.create_first_admin(username, full_name, password)
+    ok, msg = sv.authenticate(username, password)
+    if not ok:
+        raise AppError(msg or "تعذّر تسجيل الدخول.")
+    me = security.current()
+    assert me is not None
+    tok = _create_session(me)
+    resp = JSONResponse({"ok": True, "username": me.username})
+    _set_cookie(resp, tok)
+    return resp
+
+
+@app.post("/api/auth/login")
+def api_login(payload: dict[str, Any]):
+    username = str(payload.get("username") or "").strip()
+    password = str(payload.get("password") or "")
+    ok, msg = sv.authenticate(username, password)
+    if not ok:
+        return JSONResponse({"detail": msg or "بيانات الدخول غير صحيحة."}, status_code=401)
+    me = security.current()
+    assert me is not None
+    tok = _create_session(me)
+    resp = JSONResponse({"ok": True, "username": me.username, "role": me.role})
+    _set_cookie(resp, tok)
+    return resp
+
+
+@app.post("/api/auth/logout")
+def api_logout(request: Request):
+    tok = getattr(request.state, "session_token", None)
+    if tok:
+        with _SESSIONS_LOCK:
+            _SESSIONS.pop(tok, None)
+    if security.current() is not None:
+        sv.logout()
+    resp = JSONResponse({"ok": True})
+    _clear_cookie(resp)
+    return resp
+
+
+@app.post("/api/auth/password")
+def api_change_password(payload: dict[str, Any]):
+    sv.change_own_password(str(payload.get("old_password") or ""), str(payload.get("new_password") or ""))
+    return {"ok": True}
+
+
+@app.post("/api/scope/mode")
+def api_set_scope_mode(request: Request, payload: dict[str, Any]):
+    mode = viewscope.set_mode(str(payload.get("mode") or ""))
+    tok = getattr(request.state, "session_token", None)
+    if tok:
+        with _SESSIONS_LOCK:
+            if tok in _SESSIONS:
+                _SESSIONS[tok]["view_as"] = None
+    viewscope.clear_view_as()
+    return {"mode": mode}
+
+
+@app.get("/api/scope/accounts")
+def api_scope_accounts():
+    return {"accounts": viewscope.list_accounts()}
+
+
+@app.post("/api/scope/view-as")
+def api_set_view_as(request: Request, payload: dict[str, Any]):
+    uid = payload.get("user_id")
+    tok = getattr(request.state, "session_token", None)
+    if not uid:
+        viewscope.clear_view_as()
+        if tok:
+            with _SESSIONS_LOCK:
+                if tok in _SESSIONS:
+                    _SESSIONS[tok]["view_as"] = None
+        return {"view_as": None}
+    info = viewscope.set_view_as(int(uid))
+    if tok:
+        with _SESSIONS_LOCK:
+            if tok in _SESSIONS:
+                _SESSIONS[tok]["view_as"] = int(uid)
+    return {"view_as": info}
+
+
+# ---------------------------------------------------------------- Dashboard & Notifications
+@app.get("/api/dashboard")
+def api_dashboard(kind: str = ""):
+    f = reports.Filters(kind=kind, scoped=True)
+    dash = reports.dashboard(f)
+    visits_list = visits.list_visits(scoped=True)
+    voyages_list = voyages.list_voyages(scoped=True)
+    return _clean({
+        "dashboard": dash,
+        "visits_summary": {
+            "total": len(visits_list),
+            "needs_report": sum(1 for v in visits_list if v["state"]["key"] == visits.NEEDS_REPORT),
+            "ongoing": sum(1 for v in visits_list if v["state"]["key"] in (visits.TODAY, visits.ONGOING)),
+            "upcoming": sum(1 for v in visits_list if v["state"]["key"] == visits.UPCOMING),
+        },
+        "voyages_summary": {
+            **voyages.summarize(voyages_list),
+            "needs_completion": sum(1 for v in voyages_list if v["state"]["key"] == voyages.NEEDS_COMPLETION),
+            "ongoing": sum(1 for v in voyages_list if v["state"]["key"] == voyages.ONGOING),
+        },
+        "unread_notifications": sv.notification_count(),
+    })
+
+
+@app.get("/api/notifications")
+def api_notifications(limit: int = Query(100, ge=1, le=500)):
+    items = sv.notifications(limit=limit)
+    return _clean({"items": items, "unread": sv.notification_count()})
+
+
+@app.post("/api/notifications/{audit_id}/read")
+def api_mark_notification_read(audit_id: int):
+    sv.mark_notification_read(audit_id)
+    return {"ok": True, "unread": sv.notification_count()}
+
+
+@app.post("/api/notifications/read-all")
+def api_mark_all_notifications_read():
+    sv.mark_notifications_read()
+    return {"ok": True, "unread": 0}
+
+
+# ---------------------------------------------------------------- Records (Correspondence & Signals)
+def _build_filters(
+    text: str = "",
+    ctype: str = "",
+    status: str = "",
+    seen: str = "",
+    overdue: bool = False,
+    favorites_only: bool = False,
+    branch_id: int | None = None,
+    person_id: int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    scoped: bool = True,
+) -> reports.Filters:
+    return reports.Filters(
+        text=text or "",
+        ctype=ctype or "",
+        status=status or "",
+        seen=seen or "",
+        overdue=bool(overdue),
+        favorites_only=bool(favorites_only),
+        branch_id=branch_id,
+        person_id=person_id,
+        date_from=_parse_date(date_from),
+        date_to=_parse_date(date_to),
+        scoped=scoped,
+    )
+
+
+@app.get("/api/records/{kind}")
+def api_list_records(
+    kind: str,
+    text: str = "",
+    ctype: str = "",
+    status: str = "",
+    seen: str = "",
+    overdue: bool = False,
+    favorites_only: bool = False,
+    branch_id: int | None = None,
+    person_id: int | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    sort: str = "date_desc",
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    f = _build_filters(text, ctype, status, seen, overdue, favorites_only, branch_id, person_id, date_from, date_to, True)
+    res = reports.search_records(f, kind=kind, sort=sort, limit=limit, offset=offset)
+    ids = [r.id for r in res.rows]
+    favs = favorites.marks_for(kind, ids) if ids else {}
+    return {
+        "total": res.total,
+        "approx": res.approx,
+        "rows": [_record_dict(r, res.wf.get(r.id), favs.get(r.id)) for r in res.rows],
+    }
+
+
+@app.get("/api/records/{kind}/export-excel")
+def api_export_records_excel(
+    kind: str,
+    text: str = "",
+    ctype: str = "",
+    status: str = "",
+    seen: str = "",
+    overdue: bool = False,
+    favorites_only: bool = False,
+    date_from: str | None = None,
+    date_to: str | None = None,
+):
+    f = _build_filters(text, ctype, status, seen, overdue, favorites_only, None, None, date_from, date_to, True)
+    res = reports.search_records(f, kind=kind, limit=None, offset=0)
+    path = sv.export_excel(res.rows, kind=kind)
+    return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/api/records/{kind}/{cid}")
+def api_get_record(kind: str, cid: int):
+    rec = sv.get(cid, kind=kind)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="السجل غير موجود.")
+    with db.Session() as s:
+        wf_map = reports.load_workflow(s, kind, [rec])
+    favs = favorites.marks_for(kind, [cid])
+    out = _record_dict(rec, wf_map.get(cid), favs.get(cid))
+    out["target_ids"] = sv.get_targets(cid, kind=kind)
+    out["entity_ids"] = sv.record_entity_ids(kind, cid)
+    return out
+
+
+def _prepare_record_payload(payload: dict[str, Any]) -> tuple[dict, list[dict], list[int], dict | None, dict | None]:
+    data = {
+        "type": str(payload.get("type") or "وارد"),
+        "number": str(payload.get("number") or "").strip(),
+        "title": str(payload.get("title") or "").strip(),
+        "date": _parse_date(payload.get("date") or payload.get("correspondence_date")),
+        "status": str(payload.get("status") or "قيد المتابعة"),
+        "notes": str(payload.get("notes") or "").strip(),
+        "is_copy": bool(payload.get("is_copy", False)),
+        "received_at": _parse_date(payload.get("received_at")),
+        "received_time": _parse_time(payload.get("received_time")),
+        "origin_entity_id": payload.get("origin_entity_id") or None,
+        "recipient_entity_id": payload.get("recipient_entity_id") or None,
+        "receiving_entity_id": payload.get("receiving_entity_id") or None,
+        "intended_entity_id": payload.get("intended_entity_id") or None,
+        "response_required": bool(payload.get("response_required", False)),
+        "response_immediate": bool(payload.get("response_immediate", False)),
+        "response_deadline": _parse_dt(payload.get("response_deadline")),
+        "presentation_required": bool(payload.get("presentation_required", False)),
+        "presentation_immediate": bool(payload.get("presentation_immediate", False)),
+        "presentation_deadline": _parse_dt(payload.get("presentation_deadline")),
+    }
+    if payload.get("directed_entity_ids") is not None:
+        data["directed_entity_ids"] = [int(x) for x in payload["directed_entity_ids"] if x]
+    if payload.get("recipient_entity_ids") is not None:
+        data["recipient_entity_ids"] = [int(x) for x in payload["recipient_entity_ids"] if x]
+    new_links = payload.get("new_links") or []
+    removed_ids = [int(x) for x in (payload.get("removed_ids") or [])]
+    targets = payload.get("targets")
+    tasks = payload.get("tasks")
+    return data, new_links, removed_ids, targets, tasks
+
+
+@app.post("/api/records/{kind}")
+def api_create_record(kind: str, payload: dict[str, Any]):
+    data, new_links, removed_ids, targets, tasks = _prepare_record_payload(payload)
+    cid = sv.save(data, None, new_links, removed_ids, kind=kind, targets=targets, tasks=tasks)
+    return {"id": cid}
+
+
+@app.put("/api/records/{kind}/{cid}")
+def api_update_record(kind: str, cid: int, payload: dict[str, Any]):
+    data, new_links, removed_ids, targets, tasks = _prepare_record_payload(payload)
+    sv.save(data, cid, new_links, removed_ids, kind=kind, targets=targets, tasks=tasks)
+    return {"id": cid}
+
+
+@app.delete("/api/records/{kind}/{cid}")
+def api_delete_record(kind: str, cid: int):
+    sv.soft_delete(cid, kind=kind)
+    return {"ok": True}
+
+
+@app.post("/api/records/{kind}/{cid}/favorite")
+def api_toggle_favorite(kind: str, cid: int):
+    on = favorites.toggle(kind, cid)
+    return {"favorite": on}
+
+
+@app.post("/api/records/{kind}/mark-seen")
+def api_mark_seen(kind: str, payload: dict[str, Any]):
+    ids = [int(x) for x in (payload.get("ids") or [])]
+    res = sv.mark_seen(ids, kind=kind)
+    return _clean(res)
+
+
+# ---------------------------------------------------------------- Attachments
+@app.post("/api/attachments/upload")
+async def api_upload_attachment(kind: str = Query("correspondence"), file: UploadFile = File(...)):
+    security.require("create")
+    if kind not in db.KINDS:
+        raise AppError("نوع السجل غير معروف.")
+    orig_name = _safe_filename(file.filename or "attachment")
+    links.check_safe_launch(orig_name)
+    target_dir = db.ATTACH_DIR / kind / datetime.now().strftime("%Y-%m")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    dest = target_dir / f"{secrets.token_hex(4)}_{orig_name}"
+    with dest.open("wb") as out:
+        shutil.copyfileobj(file.file, out)
+    return {"name": orig_name, "link": str(dest.resolve())}
+
+
+def _load_attachment(kind: str, att_id: int):
+    security.require("view")
+    if kind not in db.KINDS:
+        raise AppError("نوع السجل غير معروف.")
+    A = db.KINDS[kind]["attachment"]
+    with db.Session() as s:
+        att = s.get(A, att_id)
+        if att is None:
+            raise HTTPException(status_code=404, detail="المرفق غير موجود.")
+        return att
+
+
+@app.get("/api/attachments/{kind}/{att_id}/file")
+def api_serve_attachment(kind: str, att_id: int, download: bool = False):
+    att = _load_attachment(kind, att_id)
+    target = sv.attachment_target(att)
+    links.check_safe_launch(target)
+    if links.is_url(target):
+        sv._note_attachment_opened(att, record_dist_open=sv.is_current_commander())
+        return JSONResponse({"url": target})
+    p = Path(target)
+    if not p.exists() or not p.is_file():
+        raise AppError(f"تعذّر فتح المرفق: الملف غير موجود على هذا الجهاز.\n{target}")
+    sv._note_attachment_opened(att, record_dist_open=sv.is_current_commander())
+    mime, _ = mimetypes.guess_type(str(p))
+    disposition = "attachment" if download else "inline"
+    return FileResponse(
+        path=str(p),
+        filename=att.file_name or p.name,
+        media_type=mime or "application/octet-stream",
+        content_disposition_type=disposition,
+    )
+
+
+@app.post("/api/attachments/{kind}/{att_id}/open-local")
+def api_open_attachment_local(kind: str, att_id: int):
+    att = _load_attachment(kind, att_id)
+    sv.open_attachment(att)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- Follow-up & Distribution
+@app.get("/api/followup")
+def api_followup():
+    pending, done = reports.follow_up(reports.Filters(scoped=True), honor_view_as=True)
+    return _clean({"pending": pending, "done": done})
+
+
+@app.post("/api/presentations/{pid}/complete")
+def api_complete_presentation(pid: int, payload: dict[str, Any]):
+    reply_id = payload.get("reply_id")
+    no_outgoing_note = str(payload.get("no_outgoing_note") or "").strip()
+    sv.complete_presentation(pid, int(reply_id) if reply_id else None, no_outgoing_note)
+    return {"ok": True}
+
+
+@app.get("/api/followup/report-html", response_class=HTMLResponse)
+def api_followup_report_html(types: str = "", party: str = "", date_from: str | None = None, date_to: str | None = None):
+    sel = [t.strip() for t in types.split(",") if t.strip()] if types else None
+    data = follow_report.collect(sel, _parse_date(date_from), _parse_date(date_to), party)
+    html = follow_report.build_html(data["grouped"], data["meta"], word=False)
+    return HTMLResponse(_printable_html(html, data["meta"]["title"]))
+
+
+@app.get("/api/followup/report-word")
+def api_followup_report_word(types: str = "", party: str = "", date_from: str | None = None, date_to: str | None = None):
+    sel = [t.strip() for t in types.split(",") if t.strip()] if types else None
+    data = follow_report.collect(sel, _parse_date(date_from), _parse_date(date_to), party)
+    path = follow_report.export_word(data)
+    return FileResponse(path=str(path), filename=path.name, media_type="application/msword")
+
+
+@app.get("/api/distribution")
+def api_distribution(status: str = "all", kind: str = "", text: str = ""):
+    res = distribution.electronic_page({"status": status, "kind": kind, "text": text}, honor_view_as=True)
+    return _clean(res)
+
+
+@app.post("/api/distribution/confirm")
+def api_distribution_confirm(payload: dict[str, Any]):
+    res = distribution.confirm_distribution(
+        str(payload.get("kind") or "correspondence"),
+        int(payload["record_id"]),
+        str(payload["target_type"]),
+        int(payload["target_id"]),
+    )
+    return _clean(res)
+
+
+# ---------------------------------------------------------------- Visits
+@app.get("/api/visits")
+def api_list_visits(text: str = ""):
+    rows = visits.list_visits(text=text, scoped=True)
+    return _clean({"rows": rows})
+
+
+@app.get("/api/visits/{vid}")
+def api_get_visit(vid: int):
+    return _clean(visits.get_visit(vid))
+
+
+@app.post("/api/visits")
+def api_create_visit(payload: dict[str, Any]):
+    data = {
+        "company_id": payload.get("company_id"),
+        "visit_type_id": payload.get("visit_type_id"),
+        "start_date": _parse_date(payload.get("start_date")),
+        "end_date": _parse_date(payload.get("end_date")),
+        "responsible_person_id": payload.get("responsible_person_id") or None,
+        "report_owner_type": payload.get("report_owner_type") or None,
+        "report_owner_id": payload.get("report_owner_id") or None,
+        "notes": str(payload.get("notes") or "").strip(),
+    }
+    vid = visits.save_visit(data, None, targets=payload.get("targets"))
+    return {"id": vid}
+
+
+@app.put("/api/visits/{vid}")
+def api_update_visit(vid: int, payload: dict[str, Any]):
+    data = {
+        "company_id": payload.get("company_id"),
+        "visit_type_id": payload.get("visit_type_id"),
+        "start_date": _parse_date(payload.get("start_date")),
+        "end_date": _parse_date(payload.get("end_date")),
+        "responsible_person_id": payload.get("responsible_person_id") or None,
+        "report_owner_type": payload.get("report_owner_type") or None,
+        "report_owner_id": payload.get("report_owner_id") or None,
+        "notes": str(payload.get("notes") or "").strip(),
+    }
+    visits.save_visit(data, vid, targets=payload.get("targets"))
+    return {"id": vid}
+
+
+@app.delete("/api/visits/{vid}")
+def api_delete_visit(vid: int):
+    visits.delete_visit(vid)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- Voyages & Crew Reports
+@app.get("/api/voyages")
+def api_list_voyages(text: str = "", state: str = "", category_id: int | None = None):
+    rows = voyages.list_voyages(text=text, category_id=category_id, state=state or None, scoped=True)
+    return _clean({"rows": rows, "summary": voyages.summarize(rows)})
+
+
+@app.get("/api/voyages/stats")
+def api_voyages_stats(period: str = "all", sort_by: str = "voyages"):
+    st = voyages.statistics(period=period)
+    pst = voyages.person_statistics(period=period, sort_by=sort_by)
+    return _clean({"ship": st, "persons": pst})
+
+
+@app.get("/api/voyages/{vid}")
+def api_get_voyage(vid: int):
+    return _clean(voyages.get_voyage(vid))
+
+
+@app.post("/api/voyages")
+def api_create_voyage(payload: dict[str, Any]):
+    data = {
+        "name": payload.get("name"),
+        "topic": payload.get("topic"),
+        "item_number": payload.get("item_number") or "",
+        "category_id": payload.get("category_id"),
+        "start_at": _parse_dt(payload.get("start_at")),
+        "end_at": _parse_dt(payload.get("end_at")),
+        "sea_hours": payload.get("sea_hours"),
+        "nautical_miles": payload.get("nautical_miles"),
+        "notes": str(payload.get("notes") or "").strip(),
+    }
+    if "crew_list_link" in payload:
+        data["crew_list_link"] = payload.get("crew_list_link") or ""
+    vid = voyages.save_voyage(data, None)
+    return {"id": vid}
+
+
+@app.put("/api/voyages/{vid}")
+def api_update_voyage(vid: int, payload: dict[str, Any]):
+    data = {
+        "name": payload.get("name"),
+        "topic": payload.get("topic"),
+        "item_number": payload.get("item_number") or "",
+        "category_id": payload.get("category_id"),
+        "start_at": _parse_dt(payload.get("start_at")),
+        "end_at": _parse_dt(payload.get("end_at")),
+        "sea_hours": payload.get("sea_hours"),
+        "nautical_miles": payload.get("nautical_miles"),
+        "notes": str(payload.get("notes") or "").strip(),
+    }
+    if "crew_list_link" in payload:
+        data["crew_list_link"] = payload.get("crew_list_link") or ""
+    voyages.save_voyage(data, vid)
+    return {"id": vid}
+
+
+@app.delete("/api/voyages/{vid}")
+def api_delete_voyage(vid: int):
+    voyages.delete_voyage(vid)
+    return {"ok": True}
+
+
+@app.get("/api/crew-report/html", response_class=HTMLResponse)
+def api_crew_report_html(kind: str = "totals", period: str = "all", person_id: int | None = None, voyage_id: int | None = None):
+    data = crew_report.collect(kind=kind, period=period, person_id=person_id, voyage_id=voyage_id)
+    html = crew_report.build_html(data, word=False)
+    return HTMLResponse(_printable_html(html, data["title"]))
+
+
+@app.get("/api/crew-report/word")
+def api_crew_report_word(kind: str = "totals", period: str = "all", person_id: int | None = None, voyage_id: int | None = None):
+    data = crew_report.collect(kind=kind, period=period, person_id=person_id, voyage_id=voyage_id)
+    path = crew_report.export_word(data)
+    return FileResponse(path=str(path), filename=path.name, media_type="application/msword")
+
+
+# ---------------------------------------------------------------- Lookups
+@app.get("/api/lookups/{kind}")
+def api_list_lookups(kind: str, active_only: bool = True, text: str = ""):
+    rows = sv.lookup_list(kind, active_only=active_only, text=text)
+    out = []
+    for r in rows:
+        item = {
+            "id": r.id,
+            "name": getattr(r, "name", "") or "",
+            "is_active": bool(getattr(r, "is_active", True)),
+            "sort_order": getattr(r, "sort_order", 0),
+        }
+        for extra in ("label", "rank", "crew_category", "branch_id", "department_id", "pool"):
+            if hasattr(r, extra):
+                item[extra] = getattr(r, extra)
+        out.append(item)
+    return {"rows": out}
+
+
+@app.post("/api/lookups/{kind}")
+def api_add_lookup(kind: str, payload: dict[str, Any]):
+    kwargs: dict[str, Any] = {}
+    for k in ("branch_id", "department_id", "rank", "crew_category", "pool"):
+        if k in payload and payload[k] not in ("", None):
+            kwargs[k] = payload[k]
+    item_id = sv.lookup_add(kind, str(payload.get("name") or "").strip(), **kwargs)
+    return {"id": item_id}
+
+
+@app.put("/api/lookups/{kind}/{item_id}")
+def api_update_lookup(kind: str, item_id: int, payload: dict[str, Any]):
+    kwargs: dict[str, Any] = {}
+    for k in ("branch_id", "department_id", "rank", "crew_category", "pool"):
+        if k in payload:
+            kwargs[k] = payload[k] if payload[k] != "" else None
+    sv.lookup_update(kind, item_id, str(payload.get("name") or "").strip(), **kwargs)
+    return {"ok": True}
+
+
+@app.post("/api/lookups/{kind}/{item_id}/active")
+def api_toggle_lookup_active(kind: str, item_id: int, payload: dict[str, Any]):
+    sv.lookup_set_active(kind, item_id, bool(payload.get("active", True)))
+    return {"ok": True}
+
+
+@app.delete("/api/lookups/{kind}/{item_id}")
+def api_delete_lookup(kind: str, item_id: int):
+    sv.lookup_delete(kind, item_id)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- Admin: Users, Audit, Backup
+@app.get("/api/users")
+def api_list_users():
+    users = sv.list_users()
+    co_id = sv.commander_user_id()
+    return {
+        "commander_user_id": co_id,
+        "rows": [
+            {
+                "id": u.id,
+                "username": u.username,
+                "full_name": u.full_name or "",
+                "role": u.role,
+                "role_label": security.ROLES.get(u.role, u.role),
+                "is_active": bool(u.is_active),
+                "is_commander": bool(u.id == co_id),
+                "person_id": u.person_id,
+                "branch_id": u.branch_id,
+            }
+            for u in users
+        ],
+    }
+
+
+@app.post("/api/users")
+def api_create_user(payload: dict[str, Any]):
+    sv.create_user(
+        str(payload.get("username") or "").strip(),
+        str(payload.get("full_name") or "").strip(),
+        str(payload.get("password") or ""),
+        str(payload.get("role") or "viewer"),
+        person_id=payload.get("person_id") or None,
+        branch_id=payload.get("branch_id") or None,
+    )
+    return {"ok": True}
+
+
+@app.put("/api/users/{uid}")
+def api_update_user(uid: int, payload: dict[str, Any]):
+    if "username" in payload or "full_name" in payload:
+        sv.update_user(uid, str(payload.get("username") or "").strip(), str(payload.get("full_name") or "").strip())
+    if "role" in payload and payload["role"]:
+        sv.set_user_role(uid, str(payload["role"]))
+    if "is_active" in payload:
+        sv.set_user_active(uid, bool(payload["is_active"]))
+    if "person_id" in payload or "branch_id" in payload:
+        sv.set_user_link(uid, payload.get("person_id") or None, payload.get("branch_id") or None)
+    if payload.get("new_password"):
+        sv.reset_password(uid, str(payload["new_password"]))
+    if "is_commander" in payload and payload["is_commander"]:
+        sv.set_commander(uid)
+    return {"ok": True}
+
+
+@app.get("/api/audit")
+def api_list_audit(text: str = "", limit: int = Query(200, ge=1, le=1000)):
+    rows = sv.list_audit(text=text, limit=limit)
+    return _clean({
+        "rows": [
+            {
+                "id": a.id,
+                "timestamp": a.timestamp,
+                "username": a.username,
+                "action": a.action,
+                "entity": a.entity,
+                "entity_id": a.entity_id,
+                "details": a.details or "",
+            }
+            for a in rows
+        ]
+    })
+
+
+@app.post("/api/backup/quick")
+def api_quick_backup(include_files: bool = True):
+    path = sv.quick_backup(include_files=include_files)
+    return FileResponse(path=str(path), filename=path.name, media_type="application/zip")
+
+
+@app.post("/api/backup/restore")
+async def api_restore_backup(file: UploadFile = File(...)):
+    security.require("restore")
+    with _RESTORE_LOCK:
+        with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+            shutil.copyfileobj(file.file, tmp)
+            tmp_path = Path(tmp.name)
+        try:
+            res = sv.restore_from_archive(tmp_path)
+        finally:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    return _clean({"ok": True, "result": res})

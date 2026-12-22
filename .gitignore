@@ -21,6 +21,9 @@ Output/
 *.msi
 
 # Databases & Local Data
+data/
+logs/
+storage.json
 *.db
 *.db-journal
 *.db-wal

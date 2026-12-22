@@ -6,6 +6,9 @@
 يُحفظ لكل حساب في users.view_mode ويُطبَّق في الاستعلامات نفسها (Filters.scoped في reports، وscoped= في visits/voyages)."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from sqlalchemy import and_, or_, select
 
 from . import dist_rules, security
@@ -82,6 +85,20 @@ def account_info() -> dict:
 # التشغيل أو بالرجوع إلى «ما يخص حسابي»/«عرض جميع البيانات». لا يغيّر الحساب المسجَّل دخوله ولا view_mode ولا أي صلاحية، ولا ينفّذ شيئًا باسم صاحبه:
 # لا يؤثر إلا على الاستدعاءات التي تمرّر honor_view_as=True صراحةً (مركز المتابعة وصفحة التوزيعات)، فباقي الشاشات تبقى على نطاقها المحفوظ.
 _VIEW_AS: dict[int, tuple[object, int]] = {}         # id المدير ← (كائن جلسة الدخول الحالية، id الحساب المختار): يبطل تلقائيًا بأي تسجيل دخول جديد
+_CTX_VIEW_AS: ContextVar[int | None] = ContextVar("_ctx_view_as", default=None)
+_CTX_VIEW_AS_ACTIVE: ContextVar[bool] = ContextVar("_ctx_view_as_active", default=False)
+
+
+@contextmanager
+def request_view_as(user_id: int | None):
+    """عزل وضع «عرض حساب شخص» لكل طلب HTTP في نسخة الويب."""
+    t_active = _CTX_VIEW_AS_ACTIVE.set(True)
+    t_val = _CTX_VIEW_AS.set(user_id)
+    try:
+        yield
+    finally:
+        _CTX_VIEW_AS.reset(t_val)
+        _CTX_VIEW_AS_ACTIVE.reset(t_active)
 
 
 def _account_row(s, user: User) -> dict:
@@ -110,12 +127,18 @@ def set_view_as(user_id: int) -> dict:
         if target is None or not target.is_active:
             raise security.AppError("الحساب المختار غير موجود أو غير مفعّل.")
         info = _account_row(s, target)
-    _VIEW_AS[me.id] = (me, user_id)
+    if _CTX_VIEW_AS_ACTIVE.get():
+        _CTX_VIEW_AS.set(user_id)
+    else:
+        _VIEW_AS[me.id] = (me, user_id)
     return info
 
 
 def clear_view_as(everyone: bool = False) -> None:
     """يلغي وضع عرض الحساب المختار (للمدير الحالي، أو لكل الجلسات عند تسجيل دخول جديد)."""
+    if _CTX_VIEW_AS_ACTIVE.get():
+        _CTX_VIEW_AS.set(None)
+        return
     if everyone:
         _VIEW_AS.clear()
         return
@@ -127,7 +150,12 @@ def clear_view_as(everyone: bool = False) -> None:
 def view_as_info() -> dict | None:
     """بيانات الحساب المختار حاليًا للمدير الحالي، أو None لو الوضع غير مفعّل (أو الحساب المختار عُطّل/حُذف)."""
     me = security.current()
-    if me is None or not security.can("manage_users") or me.id not in _VIEW_AS:
+    if me is None or not security.can("manage_users"):
+        return None
+    if _CTX_VIEW_AS_ACTIVE.get():
+        if _CTX_VIEW_AS.get() is None:
+            return None
+    elif me.id not in _VIEW_AS:
         return None
     with Session() as s:
         target = _viewing_target(s, me)
@@ -137,6 +165,15 @@ def view_as_info() -> dict | None:
 def _viewing_target(s, me) -> User | None:
     if not security.can("manage_users"):
         return None
+    if _CTX_VIEW_AS_ACTIVE.get():
+        target_id = _CTX_VIEW_AS.get()
+        if target_id is None:
+            return None
+        target = s.get(User, target_id)
+        if target is None or not target.is_active:
+            _CTX_VIEW_AS.set(None)
+            return None
+        return target
     entry = _VIEW_AS.get(me.id)
     if entry is None or entry[0] is not me:              # اختيار من جلسة دخول سابقة لا يُستعاد
         return None

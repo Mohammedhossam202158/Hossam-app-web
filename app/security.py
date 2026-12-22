@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 ROLES = {"admin": "مدير النظام", "editor": "محرر", "viewer": "مشاهد"}
@@ -54,33 +56,54 @@ class CurrentUser:
 
 
 _current: CurrentUser | None = None
+_ctx_user: ContextVar[CurrentUser | None] = ContextVar("_ctx_user", default=None)
+_ctx_active: ContextVar[bool] = ContextVar("_ctx_active", default=False)
 
 
 def login(user: CurrentUser) -> None:
     global _current
-    _current = user
+    if _ctx_active.get():
+        _ctx_user.set(user)
+    else:
+        _current = user
 
 
 def logout() -> None:
     global _current
-    _current = None
+    if _ctx_active.get():
+        _ctx_user.set(None)
+    else:
+        _current = None
 
 
 def current() -> CurrentUser | None:
-    return _current
+    return _ctx_user.get() if _ctx_active.get() else _current
+
+
+@contextmanager
+def request_user(user: CurrentUser | None):
+    """عزل جلسة المستخدم لكل طلب HTTP في نسخة الويب دون التأثير على نسخة سطح المكتب."""
+    t_active = _ctx_active.set(True)
+    t_user = _ctx_user.set(user)
+    try:
+        yield
+    finally:
+        _ctx_user.reset(t_user)
+        _ctx_active.reset(t_active)
 
 
 def can(permission: str) -> bool:
-    user = _current
+    user = current()
     return user is not None and user.role in PERMISSIONS.get(permission, frozenset())
 
 
 def require(permission: str) -> CurrentUser:
-    if _current is None:
+    user = current()
+    if user is None:
         raise PermissionDenied("يجب تسجيل الدخول أولًا.")
     if not can(permission):
         raise PermissionDenied()
-    return _current
+    return user
 
 
 # ---------------------------------------------------------------- كلمات السر
