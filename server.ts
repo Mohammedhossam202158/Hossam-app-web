@@ -38,9 +38,8 @@ import {
 
 const PORT = Number(process.env.PORT || 3000);
 const COOKIE_NAME = 'cs_local_session';
-const PUBLIC_DIR = path.resolve(process.cwd(), 'public');
-const STATIC_DIR = path.join(PUBLIC_DIR, 'static');
-const RESOURCES_DIR = path.join(PUBLIC_DIR, 'resources');
+const STATIC_DIR = path.resolve(process.cwd(), 'web', 'static');
+const RESOURCES_DIR = path.resolve(process.cwd(), 'app', 'resources');
 
 interface SessionEntry {
   userId: number;
