@@ -3,24 +3,24 @@ chcp 65001 >nul
 cd /d "%~dp0"
 
 echo ========================================================
-echo   CorrespondenceSystem - Update & Launch Desktop App
+echo   CorrespondenceSystem - Update and Launch Desktop App
 echo ========================================================
 
 where git >nul 2>&1
 if errorlevel 1 (
-  echo [INFO] Git is not installed; launching local Desktop app directly...
+  echo [INFO] Git is not installed. Launching local Desktop app directly...
   goto :launch
 )
 
 if not exist ".git" (
-  echo [INFO] Not a git repository; launching local Desktop app directly...
+  echo [INFO] Not a git repository. Launching local Desktop app directly...
   goto :launch
 )
 
-echo [1/3] Checking for updates from GitHub (Hossam-app-web)...
+echo [1/3] Checking for updates from GitHub...
 git fetch origin main
 if errorlevel 1 (
-  echo [WARN] Could not reach GitHub (offline or auth issue). Launching current local version...
+  echo [WARN] Could not reach GitHub. Launching current local version...
   goto :launch
 )
 
