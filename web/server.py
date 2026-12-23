@@ -5,7 +5,9 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import mimetypes
+import os
 import re
 import secrets
 import shutil
@@ -278,13 +280,46 @@ app = FastAPI(
 )
 
 
+_LAN_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.(?:local|lan|internal))?$")
+
+
+def _is_lan_enabled() -> bool:
+    return os.environ.get("CORRESPONDENCE_ALLOW_LAN", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _is_allowed_host(host_only: str) -> bool:
+    if not host_only or host_only in _ALLOWED_HOSTS:
+        return True
+    if not _is_lan_enabled():
+        return False
+    extra = {
+        h.strip().lower()
+        for h in os.environ.get("CORRESPONDENCE_ALLOWED_HOSTS", "").split(",")
+        if h.strip()
+    }
+    if host_only in extra:
+        return True
+    raw_ip = host_only[1:-1] if (host_only.startswith("[") and host_only.endswith("]")) else host_only
+    try:
+        ip = ipaddress.ip_address(raw_ip)
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+    except ValueError:
+        pass
+    return bool(_LAN_HOST_RE.match(host_only))
+
+
 @app.middleware("http")
 async def _local_security_and_session_middleware(request: Request, call_next):
-    # 1) منع أي طلب من Host غير محلي (حماية ضد DNS Rebinding والوصول الخارجي)
+    # 1) منع أي طلب من Host غير مصرّح به (محلي فقط افتراضياً، أو الشبكة الداخلية عند تفعيل --lan)
     host_hdr = (request.headers.get("host") or "").strip().lower()
     host_only = host_hdr.split(":")[0] if not host_hdr.startswith("[") else host_hdr.split("]")[0] + "]"
-    if host_only and host_only not in _ALLOWED_HOSTS:
-        return JSONResponse({"detail": "الوصول مسموح محلياً فقط عبر 127.0.0.1."}, status_code=403)
+    if not _is_allowed_host(host_only):
+        msg = (
+            "الوصول مسموح من الشبكة المحلية فقط."
+            if _is_lan_enabled()
+            else "الوصول مسموح محلياً فقط عبر 127.0.0.1."
+        )
+        return JSONResponse({"detail": msg}, status_code=403)
 
     # 2) ربط جلسة المستخدم الحالي ووضع view_as بهذا الطلب فقط
     tok, sess = _session_data(request)
@@ -324,7 +359,7 @@ def index_page():
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "mode": "localhost-offline"}
+    return {"status": "ok", "mode": "lan-offline" if _is_lan_enabled() else "localhost-offline"}
 
 
 # ---------------------------------------------------------------- Auth & Scope

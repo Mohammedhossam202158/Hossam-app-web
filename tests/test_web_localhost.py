@@ -157,6 +157,27 @@ class TestLocalhostWeb(unittest.TestCase):
         security.logout()
         self.assertIsNone(security.current())
 
+    def test_05_lan_mode_host_guard(self) -> None:
+        # في الوضع الافتراضي (محلي فقط): رفض عناوين LAN الخاصة
+        self.assertEqual(self.client.get("/api/health", headers={"Host": "192.168.1.50:8000"}).status_code, 403)
+
+        # عند تفعيل وضع الشبكة المحلية (LAN): قبول العناوين الخاصة وأسماء الأجهزة المحلية ورفض العناوين العامة
+        old_val = os.environ.get("CORRESPONDENCE_ALLOW_LAN")
+        os.environ["CORRESPONDENCE_ALLOW_LAN"] = "1"
+        try:
+            for ok_host in ("192.168.1.50:8000", "10.0.0.5:8000", "172.16.0.12:8000", "office-server:8000", "srv.local:8000"):
+                resp = self.client.get("/api/health", headers={"Host": ok_host})
+                self.assertEqual(resp.status_code, 200, ok_host)
+                self.assertEqual(resp.json()["mode"], "lan-offline")
+            for bad_host in ("evil.example.com", "8.8.8.8:8000", "1.1.1.1"):
+                resp = self.client.get("/api/health", headers={"Host": bad_host})
+                self.assertEqual(resp.status_code, 403, bad_host)
+        finally:
+            if old_val is None:
+                os.environ.pop("CORRESPONDENCE_ALLOW_LAN", None)
+            else:
+                os.environ["CORRESPONDENCE_ALLOW_LAN"] = old_val
+
 
 if __name__ == "__main__":
     unittest.main()
