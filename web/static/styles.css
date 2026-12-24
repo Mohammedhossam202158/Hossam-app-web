@@ -227,7 +227,7 @@ html, body {
   background: #fff;
   color: var(--text);
 }
-.filter-bar input[type="search"], .filter-bar input[type="text"] { min-width: 220px; flex: 1; }
+.filter-bar input[type="search"], .filter-bar input[type="text"] { min-width: 170px; flex: 1; }
 
 /* Tables */
 .table-wrap {

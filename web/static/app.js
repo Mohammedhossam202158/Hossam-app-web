@@ -2297,7 +2297,7 @@
         ` : ""}
 
         <div class="card" style="background:var(--surface-alt)">
-          <div style="font-weight:700;margin-bottom:8px">إضافة مرفق (اختياري)</div>
+          <div style="font-weight:700;margin-bottom:8px">${cid ? "إضافة مرفق إضافي (اختياري)" : "إضافة مرفق <span style=\"color:var(--danger)\">*</span> <span class=\"muted\" style=\"font-weight:400;font-size:12px\">(مطلوب مرفق واحد على الأقل عند الإنشاء)</span>"}</div>
           <div class="form-grid">
             <label class="field">
               <span>رفع ملف من جهازك</span>
@@ -4368,10 +4368,10 @@
         <div class="card">
           <h3 style="margin-top:0">📂 مسارات التخزين والمتصلون الآن <span class="badge badge-info">جلسات الويب النشطة: ${esc(bakInfo.active_web_sessions ?? 1)}</span></h3>
           <div class="form-grid" style="font-size:12px;margin-bottom:10px">
-            <div><span class="muted">قاعدة البيانات:</span> <code style="word-break:break-all">${esc(paths.database || "")}</code></div>
-            <div><span class="muted">المرفقات:</span> <code style="word-break:break-all">${esc(paths.attachments || "")}</code></div>
-            <div><span class="muted">النسخ الاحتياطية:</span> <code style="word-break:break-all">${esc(paths.backups || "")}</code></div>
-            <div><span class="muted">التصديرات:</span> <code style="word-break:break-all">${esc(paths.exports || "")}</code></div>
+            <div><span class="muted">قاعدة البيانات:</span> <code dir="ltr" style="unicode-bidi:isolate;word-break:break-all">${esc(paths.database || "")}</code></div>
+            <div><span class="muted">المرفقات:</span> <code dir="ltr" style="unicode-bidi:isolate;word-break:break-all">${esc(paths.attachments || "")}</code></div>
+            <div><span class="muted">النسخ الاحتياطية:</span> <code dir="ltr" style="unicode-bidi:isolate;word-break:break-all">${esc(paths.backups || "")}</code></div>
+            <div><span class="muted">التصديرات:</span> <code dir="ltr" style="unicode-bidi:isolate;word-break:break-all">${esc(paths.exports || "")}</code></div>
           </div>
           ${sessions.length ? `
             <div class="table-wrap">
