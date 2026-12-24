@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
+    from PySide6.QtCore import Qt
     from sqlalchemy import select
     from tests.test_final3_view_scope import ATT, PW, Base3, rec
     from app import clock, distribution as dist, reports, security, services as sv, viewscope, visits as vs, voyages as vo

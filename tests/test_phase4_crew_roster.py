@@ -71,7 +71,7 @@ if HAVE_DB:
     from app.database import Base, Session, Voyage, VoyageCategory
     from app.security import AppError, PermissionDenied
 
-PW = "secret1"
+PW = "secret123"
 
 
 @unittest.skipUnless(HAVE_DB, "يحتاج SQLAlchemy")

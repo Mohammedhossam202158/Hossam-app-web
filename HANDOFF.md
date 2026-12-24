@@ -2,7 +2,7 @@
 
 > **آخر تحديث:** 2026-12-24  
 > **الفرع النشط:** `main` (`https://github.com/Mohammedhossam202158/Hossam-app-web`)  
-> **آخر Commit قبل هذا التحديث:** `a9f544b`
+> **آخر Commit قبل هذا التحديث:** `29e9865`
 
 ---
 
@@ -38,13 +38,10 @@
    - ترويسات أمان صارمة (`CSP`, `Referrer-Policy`, `Permissions-Policy`, `HSTS`).
 4. **إصلاح الإغلاق المفاجئ (Access Violation / SIGSEGV أثناء GC) في نسخة سطح المكتب (`a9f544b`)**:
    - فصل علاقة الأبوة الخاطئة بين `_AccountProxy` و`_AccountModel` في `app/ui_scope.py`، وتصحيح `database.LOG_DIR` في `main.py`، وربط `_backup_done` بـ `QueuedConnection` في `app/ui.py`.
-5. **توحيد الأمان الحكومي في نسخة سطح المكتب + حماية CSRF على خادمي الويب**:
-   - **قفل تسجيل الدخول بالديسكتوب:** `services.authenticate(..., enforce_lockout=True)` (5 محاولات فاشلة ← قفل 15 دقيقة) مفعّل في `LoginDialog`.
-   - **انتهاء الجلسة بالخمول بالديسكتوب:** `_IdleActivityFilter` + `_check_idle_timeout()` في `MainWindow` (30 دقيقة افتراضياً، قابل للضبط عبر `CORRESPONDENCE_SESSION_IDLE_MINUTES`) يعيد المستخدم تلقائياً لشاشة الدخول.
-   - **النسخ الاحتياطي والاستعادة المشفّرة (`.csbak`) بالديسكتوب:** زر «🔒 حفظ نسخة مشفّرة (.csbak)...» ودعم استعادة `.csbak` في `BackupPage` و`FirstRunDialog`.
-   - **التحقق من سلامة سجل التدقيق بالديسكتوب:** زر «🛡 التحقق من السلامة» في `AuditPage` لفحص سلسلة `audit_chain`.
-   - **ختم ردع التسريب (DLP) في تقارير الديسكتوب:** مضاف لتقارير المتابعة والطاقم (`app/follow_report.py`, `app/crew_report.py` — معاينة/PDF/Word).
-   - **حماية CSRF (`Origin`/`Referer`) على الويب:** مضافة بنفس السلوك في `web/server.py` و`server.ts` لرفض طلبات التعديل العابرة للنطاقات (`HTTP 403`).
+5. **توحيد الأمان الحكومي في نسخة سطح المكتب + حماية CSRF على خادمي الويب (`65dfdd2`) + مزامنة AI Studio (`29e9865`)**:
+   - قفل تسجيل الدخول (5 محاولات/15 دقيقة)، انتهاء الجلسة بالخمول (30 دقيقة)، النسخ والاستعادة المشفّرة (`.csbak`) في `BackupPage` و`FirstRunDialog`، زر التحقق من `audit_chain` في `AuditPage`، ختم DLP في تقارير المتابعة والطاقم، وحماية CSRF (`Origin`/`Referer`) في `web/server.py` و`server.ts`.
+6. **تنظيف وتحديث حزمة الاختبارات القديمة لتوافق سياسة كلمة المرور الجديدة (8+ أحرف + حروف وأرقام)**:
+   - تحديث 11 ملف اختبار كانت تستخدم كلمات مرور قديمة من 7 أحرف (`secret1`/`secret2`/`secret3`) وإصلاح استيراد `Qt` في `tests/test_view_as_account.py`.
 
 ---
 
@@ -52,13 +49,14 @@
 - `node --check web/static/app.js` ✅
 - `npm run lint` (`tsc --noEmit`) ✅
 - تطابق مسارات API بين `web/server.py` و `server.ts`: **94 / 94** ✅
-- اختبارات Python (`unittest` شاملة `test_desktop_gc_stability` و`test_12_csrf_origin_guard_and_desktop_security_parity`): **37 / 37 ناجحة** ✅
+- اختبارات Python الأساسية (`test_web_localhost`, `test_security_hardening`, `test_phase9_notifications_backup`, `test_phase10_tables_ordering`, `test_desktop_gc_stability`): **37 / 37 ناجحة** ✅
+- اختبارات الديسكتوب المحدّثة (`test_view_as_account`, `test_topbar_design`, `test_phase8_review`, `test_phase7_collect`, `test_p1_distribution_auto`): **ناجحة بالكامل** ✅
 
 ---
 
 ## 4. الخطوة التالية (المرحلة القادمة)
-- تحديث كلمات المرور في الاختبارات القديمة (`tests/ui_smoke_check.py`, `tests/test_final3_view_scope.py`) لتطابق سياسة الـ 8 أحرف الجديدة.
-- مراجعة المستخدم الفعلية لنسخة الويب على الجهاز/الشبكة (`run_web.bat` / `update_and_run_lan_https_server.bat`) والبدء في مرحلة التحسينات والميزات الجديدة.
+- مراجعة المستخدم الفعلية لنسخة الويب على الجهاز/الشبكة (`run_web.bat` / `update_and_run_lan_https_server.bat`) أو عبر AI Studio.
+- البدء في **مرحلة التحسينات والميزات الجديدة** التي سيحددها المستخدم (ثم بناء نسخة الإنتاج بـ `build_exe.bat` عند الرغبة).
 
 ---
 

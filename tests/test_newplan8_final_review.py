@@ -97,7 +97,7 @@ if HAVE_DB:
     from app.database import Base, DistributionEvent, RecordTarget, Session, VoyageCategory
     from app.security import AppError, PermissionDenied
 
-PW = "secret1"
+PW = "secret123"
 ATT = [{"name": "كتاب", "link": "https://example.com/a.pdf", "description": ""}]
 
 

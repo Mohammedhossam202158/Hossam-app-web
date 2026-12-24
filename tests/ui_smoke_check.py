@@ -47,13 +47,13 @@ def fake_exec(self):                    # لا نريد نوافذ تحجب ال
 
 
 sv.init_app()
-sv.create_first_admin("admin", "مدير", "secret1")
-assert sv.authenticate("admin", "secret1")[0]
+sv.create_first_admin("admin", "مدير", "secret123")
+assert sv.authenticate("admin", "secret123")[0]
 app = QApplication([])
 app.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
 app.setStyleSheet(ui.STYLE)
 pump = lambda n=8: [app.processEvents() for _ in range(n)]  # noqa: E731
-sv.create_user("editor1", "المحرر محمد", "secret2", "editor"); sv.create_user("viewer1", "مشاهد", "secret3", "viewer")
+sv.create_user("editor1", "المحرر محمد", "secret234", "editor"); sv.create_user("viewer1", "مشاهد", "secret345", "viewer")
 
 ent = sv.lookup_add("entity", "إدارة الشؤون"); ent2 = sv.lookup_add("entity", "الجهة ب")
 b1, b2 = sv.lookup_add("branch", "فرع 1"), sv.lookup_add("branch", "فرع 2")
@@ -458,9 +458,9 @@ pp._present([i for i in c400 if i["category"].startswith("عرض")][0])
 assert sv.list_presentations(sv.search("400")[0].id, purpose="present")[0]["status"] == "completed"
 pp.segments.set_value("response"); pump(); assert all(pp._bucket(i) == "response" for i in pp.items if i["number"] == "400")
 # إشعارات: المحرر يضيف فيظهر للمدير
-sv.logout(); assert sv.authenticate("editor1", "secret2")[0]
+sv.logout(); assert sv.authenticate("editor1", "secret234")[0]
 sv.save({"type": "وارد", "number": "E-1", "date": clock.now().date(), "title": "من المحرر", "origin_entity_id": ent}, None, ATT, [])
-sv.logout(); assert sv.authenticate("admin", "secret1")[0]
+sv.logout(); assert sv.authenticate("admin", "secret123")[0]
 win.notify_page.refresh(); pump()
 texts = [win.notify_page.table.item(r, 1).text() for r in range(win.notify_page.table.rowCount())]
 assert any("جديدة رقم E-1" in t for t in texts), texts
@@ -492,7 +492,7 @@ for need in ("تاريخ المكاتبة", "تاريخ استلام المكا�
 
 # ---------- 12) صلاحيات الواجهة للأدوار: المحرر يفتح القوائم والنسخ الاحتياطي، والمشاهد لا
 win.close()
-for user, pw, role in (("editor1", "secret2", "editor"), ("viewer1", "secret3", "viewer")):
+for user, pw, role in (("editor1", "secret234", "editor"), ("viewer1", "secret345", "viewer")):
     sv.logout(); assert sv.authenticate(user, pw)[0]
     w = ui.MainWindow(); w.show(); pump(3)
     names = [n for n, _ in w.pages]
@@ -523,7 +523,7 @@ for user, pw, role in (("editor1", "secret2", "editor"), ("viewer1", "secret3", 
     w.close()
 
 # ---------- لقطات
-sv.logout(); assert sv.authenticate("admin", "secret1")[0]
+sv.logout(); assert sv.authenticate("admin", "secret123")[0]
 shots = Path(TMP) / "shots"; shots.mkdir(parents=True, exist_ok=True)
 w = ui.MainWindow(); w.resize(1700, 950); w.show()
 w.list_page.seen_bar.set_value("all")

@@ -23,7 +23,7 @@ if HAVE_DB:
     from app import clock, services as sv, visits as vs, voyages as vo
     from app.database import Base, Session, VoyageCategory
 
-PW = "secret1"
+PW = "secret123"
 ATT = [{"name": "كتاب", "link": "https://example.com/a.pdf", "description": ""}]
 
 

@@ -20,7 +20,7 @@ from app.database import Base, Session  # noqa: E402
 from app.security import AppError, PermissionDenied  # noqa: E402
 
 ATT = [{"name": "كتاب", "link": "https://example.com/a.pdf", "description": ""}]
-PW = "secret1"
+PW = "secret123"
 
 
 def rec(ctype="وارد", number="1", **kw):

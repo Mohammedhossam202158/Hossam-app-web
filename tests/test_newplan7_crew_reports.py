@@ -26,7 +26,7 @@ if HAVE_DB:
     from app.database import AuditLog, Base, Session, VoyageCategory
     from app.security import AppError, PermissionDenied
 
-PW = "secret1"
+PW = "secret123"
 
 
 class TestPureHtml(unittest.TestCase):
