@@ -2716,52 +2716,202 @@
     ["voyage_crew", "طاقم الطلعات"],
   ];
 
+  async function openPositionHoldersModal(posId, posName) {
+    const [holdersRes, personsRes] = await Promise.all([
+      api(`/api/lookups/position/${posId}/holders`),
+      api("/api/lookups/person?active_only=true"),
+    ]);
+    const curIds = new Set((holdersRes.holders || []).map((h) => h.person_id || h.id));
+    openModal(`المصرّح لهم بالعمل الإضافي — ${posName}`, `
+      <form id="pos-holders-form" class="form-stack">
+        <div class="chip-list" style="max-height:260px">
+          ${(personsRes.rows || []).map((p) => `
+            <label class="chip-check"><input type="checkbox" name="pid" value="${p.id}" ${curIds.has(p.id) ? "checked" : ""} /> ${esc(p.label || p.name)}</label>
+          `).join("") || `<span class="muted">لا يوجد أفراد.</span>`}
+        </div>
+        <div class="actions-row" style="justify-content:flex-end">
+          <button type="button" id="btn-ph-cancel" class="btn btn-ghost">إلغاء</button>
+          <button type="submit" class="btn btn-primary">حفظ المصرّح لهم</button>
+        </div>
+      </form>
+    `);
+    $("#btn-ph-cancel", modal).addEventListener("click", closeModal);
+    $("#pos-holders-form", modal).addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const pids = new FormData(e.target).getAll("pid").map(Number).filter(Boolean);
+      try {
+        await api(`/api/lookups/position/${posId}/holders`, { method: "PUT", body: { person_ids: pids } });
+        toast("تم حفظ المصرّح لهم بالعمل الإضافي.", "success");
+        closeModal();
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+  }
+
+  async function openLookupEditModal(kind, item, onSaved) {
+    const isPerson = kind === "person" || kind === "voyage_crew";
+    const isDept = kind === "department";
+    const [brRes, depRes, posRes, curPosRes] = await Promise.all([
+      (isPerson || isDept) ? api("/api/lookups/branch?active_only=true") : Promise.resolve({ rows: [] }),
+      isPerson ? api("/api/lookups/department?active_only=true") : Promise.resolve({ rows: [] }),
+      isPerson ? api("/api/lookups/position?active_only=true") : Promise.resolve({ rows: [] }),
+      isPerson ? api(`/api/lookups/person/${item.id}/positions`) : Promise.resolve({ position_ids: [] }),
+    ]);
+    const selPos = new Set(curPosRes.position_ids || []);
+
+    openModal(`تعديل عنصر — ${item.label || item.name}`, `
+      <form id="lk-edit-form" class="form-stack">
+        <label class="field"><span>الاسم</span><input name="name" required value="${esc(item.name)}" /></label>
+        ${isDept ? `
+          <label class="field"><span>الفرع التابع له</span>
+            <select name="branch_id">
+              <option value="">— غير محدد —</option>
+              ${(brRes.rows || []).map((b) => `<option value="${b.id}" ${item.branch_id === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}
+            </select>
+          </label>
+        ` : ""}
+        ${isPerson ? `
+          <div class="form-grid">
+            <label class="field"><span>الرتبة / الدرجة</span><input name="rank" value="${esc(item.rank || "")}" placeholder="مثال: رائد / نقيب..." /></label>
+            <label class="field"><span>الفرع</span>
+              <select name="branch_id">
+                <option value="">— غير محدد —</option>
+                ${(brRes.rows || []).map((b) => `<option value="${b.id}" ${item.branch_id === b.id ? "selected" : ""}>${esc(b.name)}</option>`).join("")}
+              </select>
+            </label>
+            <label class="field"><span>القسم</span>
+              <select name="department_id">
+                <option value="">— غير محدد —</option>
+                ${(depRes.rows || []).map((d) => `<option value="${d.id}" ${item.department_id === d.id ? "selected" : ""}>${esc(d.name)}</option>`).join("")}
+              </select>
+            </label>
+            <label class="field"><span>الظهور في القوائم</span>
+              <select name="pool">
+                <option value="office" ${item.pool === "office" ? "selected" : ""}>طاقم السفينة (المكاتبات) فقط</option>
+                <option value="voyage" ${item.pool === "voyage" ? "selected" : ""}>طاقم طلعات الإبحار فقط</option>
+                <option value="both" ${item.pool === "both" ? "selected" : ""}>القائمتان معاً</option>
+              </select>
+            </label>
+          </div>
+          <div>
+            <div class="muted" style="font-size:12px;margin-bottom:4px">الأعمال الإضافية للشخص:</div>
+            <div class="chip-list">
+              ${(posRes.rows || []).map((p) => `<label class="chip-check"><input type="checkbox" name="pos_id" value="${p.id}" ${selPos.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">لا توجد أعمال إضافية</span>`}
+            </div>
+          </div>
+        ` : ""}
+        <div class="actions-row" style="justify-content:flex-end">
+          <button type="button" id="btn-lke-cancel" class="btn btn-ghost">إلغاء</button>
+          <button type="submit" class="btn btn-primary">حفظ التعديلات</button>
+        </div>
+      </form>
+    `);
+    $("#btn-lke-cancel", modal).addEventListener("click", closeModal);
+    $("#lk-edit-form", modal).addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const body = { name: String(fd.get("name") || "").trim() };
+      if (isDept || isPerson) body.branch_id = fd.get("branch_id") ? Number(fd.get("branch_id")) : null;
+      if (isPerson) {
+        body.department_id = fd.get("department_id") ? Number(fd.get("department_id")) : null;
+        body.rank = String(fd.get("rank") || "").trim();
+        body.pool = String(fd.get("pool") || "office");
+      }
+      try {
+        await api(`/api/lookups/${kind}/${item.id}`, { method: "PUT", body });
+        if (isPerson) {
+          const pids = fd.getAll("pos_id").map(Number).filter(Boolean);
+          await api(`/api/lookups/person/${item.id}/positions`, { method: "PUT", body: { position_ids: pids } });
+        }
+        toast("تم حفظ التعديلات.", "success");
+        closeModal();
+        onSaved();
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+  }
+
   async function renderLookups(root) {
     const kind = state.lookupKind;
-    const data = await api(`/api/lookups/${kind}?active_only=false`);
+    const isPerson = kind === "person" || kind === "voyage_crew";
+    const isDept = kind === "department";
+    const [data, brRes] = await Promise.all([
+      api(`/api/lookups/${kind}?active_only=false`),
+      (isPerson || isDept) ? api("/api/lookups/branch?active_only=true") : Promise.resolve({ rows: [] }),
+    ]);
     const rows = data.rows || [];
+    const brMap = Object.fromEntries((brRes.rows || []).map((b) => [b.id, b.name]));
+
     root.innerHTML = `
-      <div class="page-header"><h2>إدارة القوائم</h2></div>
+      <div class="page-header">
+        <h2>إدارة القوائم</h2>
+        <div class="actions-row">
+          <button id="btn-lk-fixed-targets" class="btn btn-secondary btn-sm">⚙️ التوزيعات الثابتة</button>
+        </div>
+      </div>
       <div class="tabs">
         ${LOOKUP_TABS.map(([k, lbl]) => `<button class="tab-btn ${k === kind ? "active" : ""}" data-kind="${k}">${lbl}</button>`).join("")}
       </div>
       <form id="lookup-add-form" class="filter-bar">
         <input name="name" type="text" required placeholder="أضف عنصراً جديداً في القائمة..." />
+        ${(isDept || isPerson) ? `
+          <select name="branch_id">
+            <option value="">— الفرع (اختياري) —</option>
+            ${(brRes.rows || []).map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join("")}
+          </select>
+        ` : ""}
+        ${isPerson ? `<input name="rank" type="text" placeholder="الرتبة (اختياري)" style="max-width:160px" />` : ""}
         <button class="btn btn-primary btn-sm" type="submit">+ إضافة</button>
       </form>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>الاسم</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+          <thead><tr><th>الاسم</th>${(isDept || isPerson) ? "<th>الفرع</th>" : ""}<th>الحالة</th><th>إجراءات</th></tr></thead>
           <tbody>
-            ${rows.length ? rows.map((r) => `
+            ${rows.length ? rows.map((r, idx) => `
               <tr>
                 <td><strong>${esc(r.label || r.name)}</strong></td>
+                ${(isDept || isPerson) ? `<td>${esc(brMap[r.branch_id] || "—")}</td>` : ""}
                 <td><span class="badge ${r.is_active ? "badge-success" : "badge-neutral"}">${r.is_active ? "نشط" : "معطّل"}</span></td>
                 <td>
                   <div class="actions-row">
-                    <button class="btn btn-sm btn-secondary toggle-lk-btn" data-id="${r.id}" data-active="${r.is_active ? "0" : "1"}">${r.is_active ? "تعطيل" : "تفعيل"}</button>
+                    ${idx > 0 ? `<button class="btn btn-sm btn-ghost move-lk-btn" data-id="${r.id}" data-dir="-1" title="تحريك لأعلى">▲</button>` : ""}
+                    ${idx < rows.length - 1 ? `<button class="btn btn-sm btn-ghost move-lk-btn" data-id="${r.id}" data-dir="1" title="تحريك لأسفل">▼</button>` : ""}
+                    <button class="btn btn-sm btn-secondary edit-lk-btn" data-idx="${idx}">✏️ تعديل</button>
+                    ${kind === "position" ? `<button class="btn btn-sm btn-primary holders-lk-btn" data-id="${r.id}" data-name="${esc(r.name)}">👥 المصرّح لهم</button>` : ""}
+                    <button class="btn btn-sm btn-ghost toggle-lk-btn" data-id="${r.id}" data-active="${r.is_active ? "0" : "1"}">${r.is_active ? "تعطيل" : "تفعيل"}</button>
                     <button class="btn btn-sm btn-danger-outline del-lk-btn" data-id="${r.id}">حذف</button>
                   </div>
                 </td>
               </tr>
-            `).join("") : `<tr><td colspan="3" class="empty-cell">القائمة فارغة.</td></tr>`}
+            `).join("") : `<tr><td colspan="${(isDept || isPerson) ? 4 : 3}" class="empty-cell">القائمة فارغة.</td></tr>`}
           </tbody>
         </table>
       </div>
     `;
+
+    $("#btn-lk-fixed-targets", root).addEventListener("click", openFixedTargetsModal);
     $$(".tab-btn", root).forEach((b) => b.addEventListener("click", () => {
       state.lookupKind = b.dataset.kind;
       renderLookups(root);
     }));
     $("#lookup-add-form", root).addEventListener("submit", async (e) => {
       e.preventDefault();
-      const name = String(new FormData(e.target).get("name") || "").trim();
+      const fd = new FormData(e.target);
+      const body = { name: String(fd.get("name") || "").trim() };
+      if (fd.get("branch_id")) body.branch_id = Number(fd.get("branch_id"));
+      if (fd.get("rank")) body.rank = String(fd.get("rank")).trim();
       try {
-        await api(`/api/lookups/${kind}`, { method: "POST", body: { name } });
+        await api(`/api/lookups/${kind}`, { method: "POST", body });
         toast("تمت الإضافة.", "success");
         renderLookups(root);
       } catch (ex) { toast(ex.message, "error"); }
     });
+    $$(".move-lk-btn", root).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/lookups/${kind}/${b.dataset.id}/move`, { method: "POST", body: { direction: Number(b.dataset.dir) } });
+        renderLookups(root);
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+    $$(".edit-lk-btn", root).forEach((b) => b.addEventListener("click", () => openLookupEditModal(kind, rows[Number(b.dataset.idx)], () => renderLookups(root))));
+    $$(".holders-lk-btn", root).forEach((b) => b.addEventListener("click", () => openPositionHoldersModal(Number(b.dataset.id), b.dataset.name)));
     $$(".toggle-lk-btn", root).forEach((b) => b.addEventListener("click", async () => {
       try {
         await api(`/api/lookups/${kind}/${b.dataset.id}/active`, { method: "POST", body: { active: b.dataset.active === "1" } });
@@ -2779,19 +2929,34 @@
   }
 
   // ---------------------------------------------------------------- 8. Admin (Users, Audit, Backup)
+  const auditFilter = { text: "", date_from: "", date_to: "" };
+
   async function renderAdmin(root) {
-    const [usersData, auditData] = await Promise.all([
+    const ap = new URLSearchParams({ limit: "200" });
+    if (auditFilter.text) ap.set("text", auditFilter.text);
+    if (auditFilter.date_from) ap.set("date_from", auditFilter.date_from);
+    if (auditFilter.date_to) ap.set("date_to", auditFilter.date_to);
+
+    const [usersData, auditData, lks, bakInfo] = await Promise.all([
       api("/api/users"),
-      api("/api/audit?limit=100"),
+      api(`/api/audit?${ap.toString()}`),
+      loadRecordLookups(),
+      api("/api/backup/info").catch(() => null),
     ]);
+    const perMap = Object.fromEntries(lks.persons.map((p) => [p.id, p.label || p.name]));
+    const brMap = Object.fromEntries(lks.branches.map((b) => [b.id, b.name]));
+    const paths = bakInfo?.paths || {};
+    const sessions = bakInfo?.active_sessions || [];
+
     root.innerHTML = `
       <div class="page-header">
         <h2>الإدارة والنسخ الاحتياطي</h2>
-        <div class="actions-row">
+        <div class="actions-row" style="flex-wrap:wrap">
           <button id="btn-new-user" class="btn btn-primary btn-sm">+ مستخدم جديد</button>
+          <label class="check-field" style="font-size:12px"><input type="checkbox" id="chk-bak-files" checked /> تضمين المرفقات</label>
           <button id="btn-quick-backup" class="btn btn-secondary btn-sm">💾 تنزيل نسخة احتياطية (ZIP)</button>
           <label class="btn btn-danger-outline btn-sm" style="cursor:pointer">
-            ♻️ استعادة نسخة (ZIP)
+            ♻️ فحص واستعادة نسخة (ZIP)
             <input id="input-restore-zip" type="file" accept=".zip" class="hidden" />
           </label>
         </div>
@@ -2801,16 +2966,24 @@
         <h3>المستخدمون (${usersData.rows.length})</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>المستخدم</th><th>الاسم الكامل</th><th>الدور</th><th>الحالة</th><th>إجراء</th></tr></thead>
+            <thead><tr><th>المستخدم</th><th>الاسم الكامل</th><th>الدور</th><th>الربط (الشخص / الفرع)</th><th>الحالة</th><th>إجراءات</th></tr></thead>
             <tbody>
-              ${usersData.rows.map((u) => `
+              ${usersData.rows.map((u, idx) => `
                 <tr>
                   <td><strong>${esc(u.username)}</strong> ${u.is_commander ? `<span class="badge badge-info">القائد</span>` : ""}</td>
                   <td>${esc(u.full_name)}</td>
                   <td>${esc(u.role_label)}</td>
+                  <td style="font-size:12px">
+                    ${u.person_id ? `👤 ${esc(perMap[u.person_id] || `#${u.person_id}`)}` : ""}
+                    ${u.branch_id ? ` 🏛 ${esc(brMap[u.branch_id] || `#${u.branch_id}`)}` : ""}
+                    ${!u.person_id && !u.branch_id ? `<span class="muted">غير مربوط</span>` : ""}
+                  </td>
                   <td><span class="badge ${u.is_active ? "badge-success" : "badge-neutral"}">${u.is_active ? "نشط" : "معطّل"}</span></td>
                   <td>
-                    <button class="btn btn-sm btn-secondary toggle-user-btn" data-id="${u.id}" data-active="${u.is_active ? "0" : "1"}">${u.is_active ? "تعطيل" : "تفعيل"}</button>
+                    <div class="actions-row">
+                      <button class="btn btn-sm btn-secondary edit-user-btn" data-idx="${idx}">✏️ تعديل / ربط</button>
+                      <button class="btn btn-sm btn-ghost toggle-user-btn" data-id="${u.id}" data-active="${u.is_active ? "0" : "1"}">${u.is_active ? "تعطيل" : "تفعيل"}</button>
+                    </div>
                   </td>
                 </tr>
               `).join("")}
@@ -2819,13 +2992,45 @@
         </div>
       </div>
 
+      ${bakInfo ? `
+        <div class="card">
+          <h3>مسارات التخزين والمتصلون الآن <span class="badge badge-info">جلسات الويب النشطة: ${esc(bakInfo.active_web_sessions ?? 1)}</span></h3>
+          <div class="form-grid" style="font-size:12px;margin-bottom:10px">
+            <div><span class="muted">قاعدة البيانات:</span> <code style="word-break:break-all">${esc(paths.database || "")}</code></div>
+            <div><span class="muted">المرفقات:</span> <code style="word-break:break-all">${esc(paths.attachments || "")}</code></div>
+            <div><span class="muted">النسخ الاحتياطية:</span> <code style="word-break:break-all">${esc(paths.backups || "")}</code></div>
+            <div><span class="muted">التصديرات:</span> <code style="word-break:break-all">${esc(paths.exports || "")}</code></div>
+          </div>
+          ${sessions.length ? `
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>المستخدم (سطح المكتب)</th><th>الجهاز</th><th>بدأ في</th><th>آخر نشاط</th></tr></thead>
+                <tbody>
+                  ${sessions.map((s) => `<tr><td>${esc(s.username)}</td><td>${esc(s.machine)}</td><td>${esc(s.started_at)}</td><td>${esc(s.last_seen)}</td></tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          ` : `<div class="muted" style="font-size:12px">لا توجد جلسات سطح مكتب نشطة حالياً.</div>`}
+        </div>
+      ` : ""}
+
       <div class="card">
-        <h3>سجل العمليات (آخر ${auditData.rows.length})</h3>
+        <div class="page-header" style="margin-bottom:10px">
+          <h3 style="margin:0">سجل العمليات (${auditData.rows.length})</h3>
+          ${can("view_audit") ? `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/audit/export-excel?${ap.toString()}`)}">📊 تصدير سجل التدقيق (Excel)</a>` : ""}
+        </div>
+        <form id="audit-filter-form" class="filter-bar">
+          <input type="search" name="text" value="${esc(auditFilter.text)}" placeholder="بحث بالمستخدم أو الإجراء أو التفاصيل..." />
+          <input type="date" name="date_from" value="${esc(auditFilter.date_from)}" title="من تاريخ" />
+          <input type="date" name="date_to" value="${esc(auditFilter.date_to)}" title="إلى تاريخ" />
+          <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
+          <button type="button" id="btn-audit-reset" class="btn btn-ghost btn-sm">مسح</button>
+        </form>
         <div class="table-wrap">
           <table>
             <thead><tr><th>الوقت</th><th>المستخدم</th><th>الإجراء</th><th>النوع</th><th>التفاصيل</th></tr></thead>
             <tbody>
-              ${auditData.rows.map((a) => `
+              ${auditData.rows.length ? auditData.rows.map((a) => `
                 <tr>
                   <td>${esc(a.timestamp)}</td>
                   <td>${esc(a.username)}</td>
@@ -2833,7 +3038,7 @@
                   <td>${esc(a.entity)} #${esc(a.entity_id ?? "")}</td>
                   <td style="max-width:360px;overflow:hidden;text-overflow:ellipsis">${esc(a.details)}</td>
                 </tr>
-              `).join("")}
+              `).join("") : `<tr><td colspan="5" class="empty-cell">لا توجد سجلات مطابقة.</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -2843,29 +3048,112 @@
     $("#btn-new-user", root).addEventListener("click", () => {
       openModal("إضافة مستخدم جديد", `
         <form id="new-user-form" class="form-stack">
-          <label class="field"><span>اسم المستخدم</span><input name="username" required /></label>
-          <label class="field"><span>الاسم الكامل</span><input name="full_name" required /></label>
-          <label class="field"><span>كلمة المرور</span><input name="password" type="password" required minlength="6" /></label>
-          <label class="field"><span>الدور</span>
-            <select name="role">
-              <option value="viewer">مشاهد</option>
-              <option value="editor">محرر</option>
-              <option value="admin">مدير النظام</option>
-            </select>
-          </label>
+          <div class="form-grid">
+            <label class="field"><span>اسم المستخدم</span><input name="username" required /></label>
+            <label class="field"><span>الاسم الكامل</span><input name="full_name" required /></label>
+            <label class="field"><span>كلمة المرور</span><input name="password" type="password" required minlength="6" /></label>
+            <label class="field"><span>الدور</span>
+              <select name="role">
+                <option value="viewer">مشاهد</option>
+                <option value="editor">محرر</option>
+                <option value="admin">مدير النظام</option>
+              </select>
+            </label>
+            <label class="field"><span>ربط بشخص (اختياري)</span>
+              <select name="person_id">
+                <option value="">— غير مربوط —</option>
+                ${lks.persons.map((p) => `<option value="${p.id}">${esc(p.label || p.name)}</option>`).join("")}
+              </select>
+            </label>
+            <label class="field"><span>ربط بفرع (اختياري)</span>
+              <select name="branch_id">
+                <option value="">— غير مربوط —</option>
+                ${lks.branches.map((b) => `<option value="${b.id}">${esc(b.name)}</option>`).join("")}
+              </select>
+            </label>
+          </div>
           <button class="btn btn-primary" type="submit">إنشاء المستخدم</button>
         </form>
       `);
       $("#new-user-form", modal).addEventListener("submit", async (e) => {
         e.preventDefault();
+        const fd = new FormData(e.target);
         try {
-          await api("/api/users", { method: "POST", body: Object.fromEntries(new FormData(e.target).entries()) });
+          await api("/api/users", {
+            method: "POST",
+            body: {
+              username: fd.get("username"),
+              full_name: fd.get("full_name"),
+              password: fd.get("password"),
+              role: fd.get("role"),
+              person_id: fd.get("person_id") ? Number(fd.get("person_id")) : null,
+              branch_id: fd.get("branch_id") ? Number(fd.get("branch_id")) : null,
+            },
+          });
           toast("تم إنشاء المستخدم.", "success");
           closeModal();
           renderAdmin(root);
         } catch (ex) { toast(ex.message, "error"); }
       });
     });
+
+    $$(".edit-user-btn", root).forEach((b) => b.addEventListener("click", () => {
+      const u = usersData.rows[Number(b.dataset.idx)];
+      openModal(`تعديل وربط الحساب — ${u.username}`, `
+        <form id="edit-user-form" class="form-stack">
+          <div class="form-grid">
+            <label class="field"><span>اسم المستخدم</span><input name="username" required value="${esc(u.username)}" /></label>
+            <label class="field"><span>الاسم الكامل</span><input name="full_name" required value="${esc(u.full_name)}" /></label>
+            <label class="field"><span>الدور</span>
+              <select name="role">
+                <option value="viewer" ${u.role === "viewer" ? "selected" : ""}>مشاهد</option>
+                <option value="editor" ${u.role === "editor" ? "selected" : ""}>محرر</option>
+                <option value="admin" ${u.role === "admin" ? "selected" : ""}>مدير النظام</option>
+              </select>
+            </label>
+            <label class="field"><span>إعادة تعيين كلمة المرور (اختياري)</span><input name="new_password" type="password" minlength="6" placeholder="اتركه فارغاً للإبقاء على الحالية" /></label>
+            <label class="field"><span>ربط الحساب بشخص</span>
+              <select name="person_id">
+                <option value="">— غير مربوط —</option>
+                ${lks.persons.map((p) => `<option value="${p.id}" ${u.person_id === p.id ? "selected" : ""}>${esc(p.label || p.name)}</option>`).join("")}
+              </select>
+            </label>
+            <label class="field"><span>ربط الحساب بفرع</span>
+              <select name="branch_id">
+                <option value="">— غير مربوط —</option>
+                ${lks.branches.map((br) => `<option value="${br.id}" ${u.branch_id === br.id ? "selected" : ""}>${esc(br.name)}</option>`).join("")}
+              </select>
+            </label>
+          </div>
+          <label class="check-field"><input type="checkbox" name="is_commander" ${u.is_commander ? "checked" : ""} /> تعيين كحساب القائد (CO)</label>
+          <div class="actions-row" style="justify-content:flex-end">
+            <button type="button" id="btn-eu-cancel" class="btn btn-ghost">إلغاء</button>
+            <button type="submit" class="btn btn-primary">حفظ التعديلات</button>
+          </div>
+        </form>
+      `);
+      $("#btn-eu-cancel", modal).addEventListener("click", closeModal);
+      $("#edit-user-form", modal).addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const body = {
+          username: String(fd.get("username") || "").trim(),
+          full_name: String(fd.get("full_name") || "").trim(),
+          role: String(fd.get("role") || u.role),
+          person_id: fd.get("person_id") ? Number(fd.get("person_id")) : null,
+          branch_id: fd.get("branch_id") ? Number(fd.get("branch_id")) : null,
+          is_commander: fd.get("is_commander") === "on",
+        };
+        const np = String(fd.get("new_password") || "");
+        if (np) body.new_password = np;
+        try {
+          await api(`/api/users/${u.id}`, { method: "PUT", body });
+          toast("تم تحديث بيانات المستخدم.", "success");
+          closeModal();
+          await bootstrap();
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }));
 
     $$(".toggle-user-btn", root).forEach((b) => b.addEventListener("click", async () => {
       try {
@@ -2874,11 +3162,25 @@
       } catch (ex) { toast(ex.message, "error"); }
     }));
 
+    $("#audit-filter-form", root).addEventListener("submit", (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      auditFilter.text = String(fd.get("text") || "").trim();
+      auditFilter.date_from = String(fd.get("date_from") || "");
+      auditFilter.date_to = String(fd.get("date_to") || "");
+      renderAdmin(root);
+    });
+    $("#btn-audit-reset", root).addEventListener("click", () => {
+      Object.assign(auditFilter, { text: "", date_from: "", date_to: "" });
+      renderAdmin(root);
+    });
+
     $("#btn-quick-backup", root).addEventListener("click", async () => {
       try {
+        const inc = $("#chk-bak-files", root)?.checked !== false;
         const tok = getToken();
         const headers = tok ? { "X-Session-Token": tok } : {};
-        const res = await fetch("/api/backup/quick", { method: "POST", credentials: "same-origin", headers });
+        const res = await fetch(`/api/backup/quick?include_files=${inc ? "true" : "false"}`, { method: "POST", credentials: "same-origin", headers });
         if (!res.ok) throw new Error("تعذّر إنشاء النسخة الاحتياطية.");
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
@@ -2894,14 +3196,21 @@
     $("#input-restore-zip", root).addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
-      if (!(await confirmAction("تحذير: استعادة النسخة الاحتياطية ستستبدل البيانات الحالية بالكامل. هل تريد المتابعة؟"))) return;
-      const fd = new FormData();
-      fd.append("file", file);
       try {
+        const inspectFd = new FormData();
+        inspectFd.append("file", file);
+        const info = await api("/api/backup/inspect", { method: "POST", body: inspectFd });
+        const summary = `ملف النسخة سليم (${file.name}).\nإصدار القاعدة: ${info.schema_version ?? "—"} • مرفقات: ${info.attachments_count ?? info.files_count ?? 0}.\nتحذير: الاستعادة ستستبدل البيانات الحالية بالكامل. هل تريد المتابعة؟`;
+        if (!(await confirmAction(summary))) { e.target.value = ""; return; }
+        const fd = new FormData();
+        fd.append("file", file);
         await api("/api/backup/restore", { method: "POST", body: fd });
         toast("تمت استعادة النسخة الاحتياطية بنجاح.", "success");
         await bootstrap();
-      } catch (ex) { toast(ex.message, "error"); }
+      } catch (ex) {
+        toast(ex.message, "error");
+        e.target.value = "";
+      }
     });
   }
 

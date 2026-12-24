@@ -1330,6 +1330,36 @@ def api_delete_lookup(kind: str, item_id: int):
     return {"ok": True}
 
 
+@app.post("/api/lookups/{kind}/{item_id}/move")
+def api_move_lookup(kind: str, item_id: int, payload: dict[str, Any]):
+    direction = -1 if int(payload.get("direction", 1)) < 0 else 1
+    sv.lookup_move(kind, item_id, direction)
+    return {"ok": True}
+
+
+@app.get("/api/lookups/position/{pos_id}/holders")
+def api_position_holders(pos_id: int):
+    return _clean({"holders": sv.position_holders(pos_id)})
+
+
+@app.put("/api/lookups/position/{pos_id}/holders")
+def api_set_position_holders(pos_id: int, payload: dict[str, Any]):
+    pids = [int(x) for x in (payload.get("person_ids") or []) if x]
+    return _clean(sv.set_position_holders(pos_id, pids))
+
+
+@app.get("/api/lookups/person/{person_id}/positions")
+def api_person_positions(person_id: int):
+    return {"position_ids": sv.person_position_ids(person_id)}
+
+
+@app.put("/api/lookups/person/{person_id}/positions")
+def api_set_person_positions(person_id: int, payload: dict[str, Any]):
+    pids = [int(x) for x in (payload.get("position_ids") or []) if x]
+    sv.set_person_positions(person_id, pids)
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- Admin: Users, Audit, Backup
 @app.get("/api/users")
 def api_list_users():
@@ -1379,14 +1409,22 @@ def api_update_user(uid: int, payload: dict[str, Any]):
         sv.set_user_link(uid, payload.get("person_id") or None, payload.get("branch_id") or None)
     if payload.get("new_password"):
         sv.reset_password(uid, str(payload["new_password"]))
-    if "is_commander" in payload and payload["is_commander"]:
-        sv.set_commander(uid)
+    if "is_commander" in payload:
+        if payload["is_commander"]:
+            sv.set_commander(uid)
+        elif sv.commander_user_id() == uid:
+            sv.set_commander(None)
     return {"ok": True}
 
 
 @app.get("/api/audit")
-def api_list_audit(text: str = "", limit: int = Query(200, ge=1, le=1000)):
-    rows = sv.list_audit(text=text, limit=limit)
+def api_list_audit(
+    text: str = "",
+    date_from: str | None = None,
+    date_to: str | None = None,
+    limit: int = Query(200, ge=1, le=1000),
+):
+    rows = sv.list_audit(text=text, limit=limit, date_from=_parse_date(date_from), date_to=_parse_date(date_to))
     return _clean({
         "rows": [
             {
@@ -1401,6 +1439,66 @@ def api_list_audit(text: str = "", limit: int = Query(200, ge=1, le=1000)):
             for a in rows
         ]
     })
+
+
+@app.get("/api/audit/export-excel")
+def api_export_audit_excel(
+    text: str = "",
+    date_from: str | None = None,
+    date_to: str | None = None,
+    limit: int = Query(1000, ge=1, le=5000),
+):
+    security.require("view_audit")
+    rows = sv.list_audit(text=text, limit=limit, date_from=_parse_date(date_from), date_to=_parse_date(date_to))
+    path = reports.export_audit(rows, {}, lambda d: d or "")
+    return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/api/backup/info")
+def api_backup_info():
+    security.require("backup")
+    sinfo = sv.storage_info()
+    bstat = sv.backup_status()
+    db_sessions = sv.active_sessions(include_me=True)
+    with _SESSIONS_LOCK:
+        web_count = len(_SESSIONS)
+    return _clean({
+        "storage": sinfo,
+        "backup_status": bstat,
+        "paths": {
+            "database": str(db.DB_PATH),
+            "attachments": str(db.ATTACH_DIR),
+            "backups": str(sv.default_backup_dir()),
+            "exports": str(db.EXPORT_DIR),
+            "logs": str(getattr(db, "LOG_DIR", getattr(db, "LOGS_DIR", db.DATA_DIR / "logs"))),
+        },
+        "active_sessions": [
+            {
+                "username": getattr(x, "username", ""),
+                "machine": getattr(x, "machine", ""),
+                "started_at": _iso(getattr(x, "started_at", None)),
+                "last_seen": _iso(getattr(x, "last_seen", None)),
+            }
+            for x in db_sessions
+        ],
+        "active_web_sessions": web_count,
+    })
+
+
+@app.post("/api/backup/inspect")
+async def api_inspect_backup(file: UploadFile = File(...)):
+    security.require("restore")
+    with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+        shutil.copyfileobj(file.file, tmp)
+        tmp_path = Path(tmp.name)
+    try:
+        info = sv.inspect_backup_archive(tmp_path)
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return _clean(info)
 
 
 @app.post("/api/backup/quick")

@@ -374,6 +374,43 @@ class TestLocalhostWeb(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/crew-report/html?kind=voyage&voyage_id={voy_id}").status_code, 200)
         self.assertEqual(self.client.delete(f"/api/voyages/{voy_id}/links?kind=correspondence&record_id={rec_id}").status_code, 200)
 
+    def test_09_phase4_lookups_positions_audit_export_backup_info(self) -> None:
+        # 1) ترتيب القوائم (move) + الأعمال الإضافية والمصرّح لهم
+        b1 = self.client.post("/api/lookups/branch", json={"name": "فرع أ"}).json()["id"]
+        b2 = self.client.post("/api/lookups/branch", json={"name": "فرع ب"}).json()["id"]
+        self.assertEqual(self.client.post(f"/api/lookups/branch/{b2}/move", json={"direction": -1}).status_code, 200)
+
+        p1 = self.client.post("/api/lookups/person", json={"name": "نقيب محمود", "branch_id": b1}).json()["id"]
+        pos1 = self.client.post("/api/lookups/position", json={"name": "ضابط أمن"}).json()["id"]
+
+        self.assertEqual(self.client.put(f"/api/lookups/position/{pos1}/holders", json={"person_ids": [p1]}).status_code, 200)
+        holders = self.client.get(f"/api/lookups/position/{pos1}/holders")
+        self.assertEqual(holders.status_code, 200, holders.text)
+        self.assertGreaterEqual(len(holders.json()["holders"]), 1)
+
+        self.assertEqual(self.client.put(f"/api/lookups/person/{p1}/positions", json={"position_ids": [pos1]}).status_code, 200)
+        ppos = self.client.get(f"/api/lookups/person/{p1}/positions")
+        self.assertEqual(ppos.status_code, 200, ppos.text)
+        self.assertIn(pos1, ppos.json()["position_ids"])
+
+        # 2) فلاتر سجل التدقيق + تصدير Excel
+        aud = self.client.get("/api/audit?date_from=2026-01-01&limit=50")
+        self.assertEqual(aud.status_code, 200, aud.text)
+        aexp = self.client.get("/api/audit/export-excel?limit=100")
+        self.assertEqual(aexp.status_code, 200)
+        self.assertGreater(len(aexp.content), 100)
+
+        # 3) معلومات التخزين والنسخ الاحتياطي + فحص ملف ZIP قبل الاستعادة
+        binfo = self.client.get("/api/backup/info")
+        self.assertEqual(binfo.status_code, 200, binfo.text)
+        self.assertIn("paths", binfo.json())
+        self.assertIn("active_web_sessions", binfo.json())
+
+        bak = self.client.post("/api/backup/quick?include_files=false")
+        self.assertEqual(bak.status_code, 200)
+        insp = self.client.post("/api/backup/inspect", files={"file": ("bak.zip", bak.content, "application/zip")})
+        self.assertEqual(insp.status_code, 200, insp.text)
+
 
 if __name__ == "__main__":
     unittest.main()
