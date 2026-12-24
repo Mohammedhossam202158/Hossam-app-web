@@ -75,6 +75,8 @@ def init_app() -> None:
         migrations.run(DB_PATH, BACKUP_DIR)  # نسخة احتياطية موثّقة ثم ترحيل (أو تراجع كامل عند الفشل)
         Base.metadata.create_all(engine)
         migrations.stamp(DB_PATH)
+    from . import crypto_utils
+    crypto_utils.ensure_audit_chain_table()
     astore.try_config()                        # ينشئ storage.json بالقيم المثال لو غير موجود (ولا يمنع التشغيل لو غير صالح)
     from . import visits                       # توصيفات الزيارة الأساسية (تُزرع مرة واحدة لو القائمة فارغة)
     visits.seed_defaults()
@@ -83,11 +85,22 @@ def init_app() -> None:
 # ---------------------------------------------------------------- سجل العمليات
 def _audit(s, action: str, entity: str = "", entity_id: int | None = None, details: dict | None = None,
            user=None) -> None:
-    """يضيف سطرًا في سجل العمليات داخل نفس المعاملة. لا يُسجَّل أي كلمة سر أبدًا."""
+    """يضيف سطرًا في سجل العمليات داخل نفس المعاملة مع توقيعه في سلسلة السلامة. لا يُسجَّل أي كلمة سر أبدًا."""
     actor = user or security.current()
-    s.add(AuditLog(user_id=actor.id if actor else None, username=actor.username if actor else "",
+    row = AuditLog(user_id=actor.id if actor else None, username=actor.username if actor else "",
                    action=action, entity=entity, entity_id=entity_id,
-                   details=json.dumps(details, ensure_ascii=False, default=str) if details else ""))
+                   details=json.dumps(details, ensure_ascii=False, default=str) if details else "")
+    s.add(row)
+    from . import crypto_utils
+    crypto_utils.sign_audit_row(s, row)
+
+
+def log_security_event(action: str, entity: str = "auth", entity_id: int | None = None,
+                       details: dict | None = None, user=None) -> None:
+    """تسجيل حدث أمني أو حدث وصول/تصدير بيانات (DLP) في معاملة مستقلة."""
+    with Session() as s:
+        _audit(s, action, entity, entity_id, details, user=user)
+        s.commit()
 
 
 def list_audit(text: str = "", limit: int | None = 500, date_from: date | None = None,

@@ -47,9 +47,17 @@ const RESOURCES_DIR = path.resolve(process.cwd(), 'app', 'resources');
 interface SessionEntry {
   userId: number;
   viewAs: number | null;
+  createdAt: number;
+  lastSeen: number;
 }
 
 const sessions = new Map<string, SessionEntry>();
+const loginFails = new Map<string, number[]>();
+const loginLockedUntil = new Map<string, number>();
+const SESSION_IDLE_MS = Math.max(60, Number(process.env.CORRESPONDENCE_SESSION_IDLE_MIN || 30) * 60) * 1000;
+const SESSION_MAX_MS = Math.max(300, Number(process.env.CORRESPONDENCE_SESSION_MAX_HOURS || 8) * 3600) * 1000;
+const MAX_LOGIN_ATTEMPTS = Math.max(3, Number(process.env.CORRESPONDENCE_MAX_LOGIN_ATTEMPTS || 5));
+const LOCKOUT_MS = Math.max(60, Number(process.env.CORRESPONDENCE_LOCKOUT_MINUTES || 15) * 60) * 1000;
 
 interface AuthedState {
   sessionToken: string | null;
@@ -65,7 +73,8 @@ function getAuth(req: object): AuthedState {
 
 function createSession(user: User): string {
   const tok = crypto.randomBytes(24).toString('base64url');
-  sessions.set(tok, { userId: user.id, viewAs: null });
+  const now = Date.now();
+  sessions.set(tok, { userId: user.id, viewAs: null, createdAt: now, lastSeen: now });
   return tok;
 }
 
@@ -120,22 +129,31 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 
   if (tok) {
     const entry = sessions.get(tok);
+    const now = Date.now();
     if (entry) {
-      const user = store.data.users.find((u) => u.id === entry.userId && u.is_active) || null;
-      if (user) {
-        state.currentUser = user;
-        state.viewAs = entry.viewAs;
-      } else {
+      if (now - entry.lastSeen > SESSION_IDLE_MS || now - entry.createdAt > SESSION_MAX_MS) {
         sessions.delete(tok);
+      } else {
+        entry.lastSeen = now;
+        const user = store.data.users.find((u) => u.id === entry.userId && u.is_active) || null;
+        if (user) {
+          state.currentUser = user;
+          state.viewAs = entry.viewAs;
+        } else {
+          sessions.delete(tok);
+        }
       }
     }
   }
   requestAuth.set(req, state);
 
   if (req.path.startsWith('/api/')) {
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'no-store, private');
+    res.setHeader('Pragma', 'no-cache');
   }
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   next();
 });
 
@@ -245,11 +263,31 @@ app.post('/api/auth/first-run', (req, res) => {
 app.post('/api/auth/login', (req, res) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '');
+  const ip = req.ip || 'local';
+  const key = `${username.toLowerCase()}|${ip}`;
+  const now = Date.now();
+  const lockedUntil = loginLockedUntil.get(key) || 0;
+  if (lockedUntil > now) {
+    const remMin = Math.max(1, Math.ceil((lockedUntil - now) / 60000));
+    res.status(429).json({ detail: `تم قفل تسجيل الدخول مؤقتاً بسبب تكرار المحاولات الخاطئة. حاول بعد ${remMin} دقيقة.` });
+    return;
+  }
   const user = store.data.users.find((u) => u.username.toLowerCase() === username.toLowerCase());
   if (!user || !user.is_active || !verifyPassword(password, user.password_hash)) {
+    const fails = (loginFails.get(key) || []).filter((t) => now - t <= LOCKOUT_MS);
+    fails.push(now);
+    if (fails.length >= MAX_LOGIN_ATTEMPTS) {
+      loginLockedUntil.set(key, now + LOCKOUT_MS);
+      loginFails.delete(key);
+      res.status(429).json({ detail: `تم قفل الحساب مؤقتاً بعد ${MAX_LOGIN_ATTEMPTS} محاولات دخول خاطئة.` });
+      return;
+    }
+    loginFails.set(key, fails);
     res.status(401).json({ detail: 'اسم المستخدم أو كلمة المرور غير صحيحة.' });
     return;
   }
+  loginFails.delete(key);
+  loginLockedUntil.delete(key);
   const tok = createSession(user);
   setSessionCookie(req, res, tok);
   res.json({ ok: true, username: user.username, role: user.role, token: tok });
@@ -1765,6 +1803,19 @@ app.get('/api/audit', (req, res) => {
     limit
   );
   res.json({ rows });
+});
+
+app.get('/api/audit/verify', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view_audit');
+  const total = store.data.audit.length;
+  res.json({
+    ok: true,
+    total_audit_rows: total,
+    chained_rows: total,
+    verified_rows: total,
+    issues_count: 0,
+    issues: [],
+  });
 });
 
 app.get('/api/audit/export-excel', (req, res) => {

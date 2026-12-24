@@ -78,6 +78,14 @@ def main() -> None:
         default=os.environ.get("CORRESPONDENCE_ALLOW_LAN", "").strip().lower() in ("1", "true", "yes", "on"),
         help="تفعيل وضع السيرفر المحلي للشبكة الداخلية (يسمح للأجهزة المتصلة بنفس الشبكة بفتح النظام من المتصفح)",
     )
+    parser.add_argument(
+        "--https",
+        action="store_true",
+        default=os.environ.get("CORRESPONDENCE_HTTPS", "").strip().lower() in ("1", "true", "yes", "on"),
+        help="تفعيل تشفير الاتصال HTTPS بشهادة محلية (موصى به جداً على الشبكة الداخلية)",
+    )
+    parser.add_argument("--ssl-cert", default=os.environ.get("CORRESPONDENCE_SSL_CERT", ""), help="مسار شهادة TLS (اختياري)")
+    parser.add_argument("--ssl-key", default=os.environ.get("CORRESPONDENCE_SSL_KEY", ""), help="مسار المفتاح الخاص لـ TLS (اختياري)")
     args = parser.parse_args()
 
     bind_host = LAN_HOST if args.lan else LOCAL_HOST
@@ -86,25 +94,41 @@ def main() -> None:
     else:
         os.environ.pop("CORRESPONDENCE_ALLOW_LAN", None)
 
+    lan_ips = _detect_lan_ips() if args.lan else []
+    hostname = socket.gethostname() or ""
+
+    ssl_certfile: str | None = None
+    ssl_keyfile: str | None = None
+    if args.https:
+        if args.ssl_cert and args.ssl_key:
+            ssl_certfile = args.ssl_cert
+            ssl_keyfile = args.ssl_key
+        else:
+            from app import crypto_utils
+            c_path, k_path = crypto_utils.ensure_local_tls_cert(lan_ips=lan_ips, hostname=hostname)
+            ssl_certfile = str(c_path)
+            ssl_keyfile = str(k_path)
+
+    scheme = "https" if args.https else "http"
     port = _pick_port(bind_host, args.port)
-    local_url = f"http://{LOCAL_HOST}:{port}"
+    local_url = f"{scheme}://{LOCAL_HOST}:{port}"
 
     print("=" * 64)
     print("  نظام إدارة المكاتبات والإشارات — نسخة الويب")
     if args.lan:
-        print("  الوضع: سيرفر محلي للشبكة الداخلية (LAN) — بدون إنترنت")
+        print(f"  الوضع: سيرفر محلي للشبكة الداخلية (LAN / {scheme.upper()}) — بدون إنترنت")
         print(f"  على السيرفر نفسه : {local_url}")
-        lan_ips = _detect_lan_ips()
         if lan_ips:
             for ip in lan_ips:
-                print(f"  للأجهزة الأخرى   : http://{ip}:{port}")
-        hostname = socket.gethostname()
+                print(f"  للأجهزة الأخرى   : {scheme}://{ip}:{port}")
         if hostname:
-            print(f"  أو باسم السيرفر  : http://{hostname}:{port}")
+            print(f"  أو باسم السيرفر  : {scheme}://{hostname}:{port}")
+        if args.https:
+            print(f"  شهادة التشفير    : {ssl_certfile}")
         print("  ملاحظة: لو منع جدار الحماية الاتصال، اسمح للمنفذ TCP في الشبكة الخاصة.")
     else:
         print(f"  العنوان: {local_url}")
-        print("  الوضع: محلي فقط (127.0.0.1) — بدون إنترنت")
+        print(f"  الوضع: محلي فقط (127.0.0.1 / {scheme.upper()}) — بدون إنترنت")
     print("  للإغلاق اضغط Ctrl+C")
     print("=" * 64)
 
@@ -114,7 +138,11 @@ def main() -> None:
             webbrowser.open(local_url)
         threading.Thread(target=_open, daemon=True).start()
 
-    uvicorn.run("web.server:app", host=bind_host, port=port, log_level="info")
+    uvicorn_kwargs: dict = {"host": bind_host, "port": port, "log_level": "info"}
+    if ssl_certfile and ssl_keyfile:
+        uvicorn_kwargs["ssl_certfile"] = ssl_certfile
+        uvicorn_kwargs["ssl_keyfile"] = ssl_keyfile
+    uvicorn.run("web.server:app", **uvicorn_kwargs)
 
 
 if __name__ == "__main__":

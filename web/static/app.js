@@ -49,6 +49,9 @@
     try { if (tok) sessionStorage.setItem(TOKEN_KEY, tok); else sessionStorage.removeItem(TOKEN_KEY); } catch {}
   }
   function authedUrl(url) {
+    let inIframe = false;
+    try { inIframe = window.self !== window.top; } catch { inIframe = true; }
+    if (!inIframe) return url;
     const tok = getToken();
     if (!tok) return url;
     return url + (url.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(tok);
@@ -305,7 +308,7 @@
     openModal("تغيير كلمة المرور", `
       <form id="chg-pass-form" class="form-stack">
         <label class="field"><span>كلمة المرور الحالية</span><input type="password" name="old_password" required /></label>
-        <label class="field"><span>كلمة المرور الجديدة (6 أحرف فأكثر)</span><input type="password" name="new_password" required minlength="6" /></label>
+        <label class="field"><span>كلمة المرور الجديدة (8 أحرف فأكثر: حروف وأرقام)</span><input type="password" name="new_password" required minlength="8" /></label>
         <button class="btn btn-primary" type="submit">حفظ كلمة المرور</button>
       </form>
     `);
@@ -3052,10 +3055,11 @@
         <div class="actions-row" style="flex-wrap:wrap">
           <button id="btn-new-user" class="btn btn-primary btn-sm">+ مستخدم جديد</button>
           <label class="check-field" style="font-size:12px"><input type="checkbox" id="chk-bak-files" checked /> تضمين المرفقات</label>
-          <button id="btn-quick-backup" class="btn btn-secondary btn-sm">💾 تنزيل نسخة احتياطية (ZIP)</button>
+          <input type="password" id="inp-bak-pass" placeholder="كلمة تشفير النسخة (اختياري AES-256)" style="width:210px;padding:5px 8px;font-size:12px" autocomplete="new-password" />
+          <button id="btn-quick-backup" class="btn btn-secondary btn-sm">💾 تنزيل نسخة احتياطية</button>
           <label class="btn btn-danger-outline btn-sm" style="cursor:pointer">
-            ♻️ فحص واستعادة نسخة (ZIP)
-            <input id="input-restore-zip" type="file" accept=".zip" class="hidden" />
+            ♻️ فحص واستعادة نسخة (ZIP / CSBAK)
+            <input id="input-restore-zip" type="file" accept=".zip,.csbak" class="hidden" />
           </label>
         </div>
       </div>
@@ -3115,8 +3119,12 @@
       <div class="card">
         <div class="page-header" style="margin-bottom:10px">
           <h3 style="margin:0">سجل العمليات (${auditData.rows.length})</h3>
-          ${can("view_audit") ? `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/audit/export-excel?${ap.toString()}`)}">📊 تصدير سجل التدقيق (Excel)</a>` : ""}
+          <div class="actions-row">
+            ${can("view_audit") ? `<button id="btn-audit-verify" class="btn btn-secondary btn-sm">🛡️ التحقق من سلامة السجل</button>` : ""}
+            ${can("view_audit") ? `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/audit/export-excel?${ap.toString()}`)}">📊 تصدير سجل التدقيق (Excel)</a>` : ""}
+          </div>
         </div>
+        <div id="audit-verify-result"></div>
         <form id="audit-filter-form" class="filter-bar">
           <input type="search" name="text" value="${esc(auditFilter.text)}" placeholder="بحث بالمستخدم أو الإجراء أو التفاصيل..." />
           <input type="date" name="date_from" value="${esc(auditFilter.date_from)}" title="من تاريخ" />
@@ -3273,21 +3281,46 @@
       renderAdmin(root);
     });
 
+    $("#btn-audit-verify", root)?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/audit/verify");
+        const box = $("#audit-verify-result", root);
+        if (box) {
+          box.innerHTML = res.ok
+            ? `<div class="badge badge-success" style="display:block;padding:8px 12px;margin-bottom:10px">🛡️ سجل العمليات سليم 100% — تم التحقق من ${res.verified_rows} / ${res.chained_rows} سطر موقّع (إجمالي السجل: ${res.total_audit_rows}). لا يوجد أي تلاعب.</div>`
+            : `<div class="badge badge-danger" style="display:block;padding:8px 12px;margin-bottom:10px">⚠️ تنبيه أمني: تم اكتشاف ${res.issues_count} خلل في سلسلة سلامة سجل العمليات!</div>`;
+        }
+        toast(res.ok ? "سجل العمليات سليم تماماً." : "تم اكتشاف تلاعب محتمل في سجل العمليات!", res.ok ? "success" : "error");
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+
     $("#btn-quick-backup", root).addEventListener("click", async () => {
       try {
         const inc = $("#chk-bak-files", root)?.checked !== false;
+        const bakPass = String($("#inp-bak-pass", root)?.value || "").trim();
+        if (bakPass && bakPass.length < 8) {
+          toast("كلمة مرور تشفير النسخة يجب ألا تقل عن 8 أحرف.", "error");
+          return;
+        }
         const tok = getToken();
-        const headers = tok ? { "X-Session-Token": tok } : {};
+        const headers = {};
+        if (tok) headers["X-Session-Token"] = tok;
+        if (bakPass) headers["X-Backup-Password"] = bakPass;
         const res = await fetch(`/api/backup/quick?include_files=${inc ? "true" : "false"}`, { method: "POST", credentials: "same-origin", headers });
-        if (!res.ok) throw new Error("تعذّر إنشاء النسخة الاحتياطية.");
+        if (!res.ok) {
+          let errMsg = "تعذّر إنشاء النسخة الاحتياطية.";
+          try { const j = await res.json(); if (j?.detail) errMsg = j.detail; } catch {}
+          throw new Error(errMsg);
+        }
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `backup_${new Date().toISOString().slice(0, 10)}.zip`;
+        a.download = `backup_${new Date().toISOString().slice(0, 10)}.${bakPass ? "csbak" : "zip"}`;
         a.click();
         URL.revokeObjectURL(url);
-        toast("تم تنزيل النسخة الاحتياطية.", "success");
+        if ($("#inp-bak-pass", root)) $("#inp-bak-pass", root).value = "";
+        toast(bakPass ? "تم تنزيل النسخة الاحتياطية المشفّرة (AES-256)." : "تم تنزيل النسخة الاحتياطية.", "success");
       } catch (ex) { toast(ex.message, "error"); }
     });
 
@@ -3295,14 +3328,26 @@
       const file = e.target.files?.[0];
       if (!file) return;
       try {
-        const inspectFd = new FormData();
-        inspectFd.append("file", file);
-        const info = await api("/api/backup/inspect", { method: "POST", body: inspectFd });
+        let bakPass = "";
+        const inspectWith = async (pwd) => {
+          const inspectFd = new FormData();
+          inspectFd.append("file", file);
+          if (pwd) inspectFd.append("password", pwd);
+          return api("/api/backup/inspect", { method: "POST", body: inspectFd });
+        };
+        let info = await inspectWith("");
+        if (info.requires_password) {
+          bakPass = window.prompt("هذه النسخة الاحتياطية مشفّرة (AES-256). أدخل كلمة مرور فك التشفير:") || "";
+          if (!bakPass) { e.target.value = ""; return; }
+          info = await inspectWith(bakPass);
+        }
         const recs = info.records || {};
-        const summary = `ملف النسخة سليم (${file.name}).\nإصدار القاعدة: ${info.schema_version ?? "—"} • مكاتبات: ${recs.correspondence ?? 0} • إشارات: ${recs.signals ?? 0} • مستخدمون: ${recs.users ?? 0} • مرفقات مضمّنة: ${info.includes_files ? "نعم" : "لا"}.\nتحذير: الاستعادة ستستبدل البيانات الحالية بالكامل. هل تريد المتابعة؟`;
+        const encTag = info.encrypted ? " • 🔒 مشفّرة AES-256" : "";
+        const summary = `ملف النسخة سليم (${file.name}${encTag}).\nإصدار القاعدة: ${info.schema_version ?? "—"} • مكاتبات: ${recs.correspondence ?? 0} • إشارات: ${recs.signals ?? 0} • مستخدمون: ${recs.users ?? 0} • مرفقات مضمّنة: ${info.includes_files ? "نعم" : "لا"}.\nتحذير: الاستعادة ستستبدل البيانات الحالية بالكامل. هل تريد المتابعة؟`;
         if (!(await confirmAction(summary))) { e.target.value = ""; return; }
         const fd = new FormData();
         fd.append("file", file);
+        if (bakPass) fd.append("password", bakPass);
         await api("/api/backup/restore", { method: "POST", body: fd });
         toast("تمت استعادة النسخة الاحتياطية بنجاح.", "success");
         await bootstrap();

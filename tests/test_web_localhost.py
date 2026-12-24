@@ -411,6 +411,118 @@ class TestLocalhostWeb(unittest.TestCase):
         insp = self.client.post("/api/backup/inspect", files={"file": ("bak.zip", bak.content, "application/zip")})
         self.assertEqual(insp.status_code, 200, insp.text)
 
+    def test_10_gov_security_hardening(self) -> None:
+        from app import crypto_utils, database as db
+        from web import server as web_server
+        from fastapi.testclient import TestClient
+        from sqlalchemy import text
+
+        # 1) ترويسات الأمان الصارمة
+        h = self.client.get("/api/health")
+        self.assertEqual(h.status_code, 200)
+        self.assertIn("Content-Security-Policy", h.headers)
+        self.assertEqual(h.headers.get("Referrer-Policy"), "no-referrer")
+        self.assertEqual(h.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn("no-store", h.headers.get("Cache-Control", ""))
+
+        # 2) سياسة كلمة المرور القوية (8+ أحرف مع حروف وأرقام)
+        for bad_pw in ("123456", "abcdefgh", "12345678"):
+            r_bad = self.client.post("/api/users", json={
+                "username": "weakuser", "full_name": "ضعيف", "password": bad_pw, "role": "editor",
+            })
+            self.assertEqual(r_bad.status_code, 400, f"Expected 400 for weak password {bad_pw!r}")
+
+        # إنشاء محرر بكلمة مرور قوية والتحقق من منعه من سحب نسخة احتياطية
+        r_ed = self.client.post("/api/users", json={
+            "username": "editor_sec", "full_name": "محرر اختبار", "password": "EditorPass1", "role": "editor",
+        })
+        self.assertEqual(r_ed.status_code, 200, r_ed.text)
+        c_ed = TestClient(web_server.app, base_url="http://127.0.0.1:8000")
+        login_ed = c_ed.post("/api/auth/login", json={"username": "editor_sec", "password": "EditorPass1"})
+        self.assertEqual(login_ed.status_code, 200)
+        tok_ed = login_ed.json()["token"]
+        self.assertEqual(c_ed.post("/api/backup/quick").status_code, 403)
+
+        # 3) منع تمرير توكن الجلسة في رابط URL افتراضياً
+        c_anon = TestClient(web_server.app, base_url="http://127.0.0.1:8000")
+        b_qtok = c_anon.get(f"/api/bootstrap?token={tok_ed}")
+        self.assertFalse(b_qtok.json()["authenticated"])
+
+        # 4) قفل الحساب مؤقتاً بعد 5 محاولات دخول خاطئة
+        for i in range(4):
+            rf = c_anon.post("/api/auth/login", json={"username": "editor_sec", "password": f"WrongPass{i}"})
+            self.assertEqual(rf.status_code, 401)
+        rf5 = c_anon.post("/api/auth/login", json={"username": "editor_sec", "password": "WrongPass9"})
+        self.assertEqual(rf5.status_code, 429)
+        # حتى كلمة المرور الصحيحة تُرفض أثناء القفل
+        rf6 = c_anon.post("/api/auth/login", json={"username": "editor_sec", "password": "EditorPass1"})
+        self.assertEqual(rf6.status_code, 429)
+        with web_server._LOGIN_LOCK:
+            web_server._LOGIN_FAILS.clear()
+            web_server._LOGIN_LOCKED_UNTIL.clear()
+
+        # 5) انتهاء الجلسة تلقائياً عند الخمول
+        with web_server._SESSIONS_LOCK:
+            web_server._SESSIONS[tok_ed]["last_seen"] -= (web_server._session_idle_seconds() + 10)
+        self.assertFalse(c_ed.get("/api/bootstrap").json()["authenticated"])
+
+        # 6) النسخ الاحتياطي المشفّر بـ AES-256-GCM (إنشاء + فحص + رفض كلمة خطأ + استعادة)
+        enc_bak = self.client.post(
+            "/api/backup/quick?include_files=false",
+            headers={"X-Backup-Password": "VaultPass2026"},
+        )
+        self.assertEqual(enc_bak.status_code, 200, enc_bak.text)
+        self.assertTrue(crypto_utils.is_encrypted_backup(enc_bak.content))
+
+        insp_no_pw = self.client.post(
+            "/api/backup/inspect",
+            files={"file": ("bak.csbak", enc_bak.content, "application/octet-stream")},
+        )
+        self.assertEqual(insp_no_pw.status_code, 200)
+        self.assertTrue(insp_no_pw.json().get("requires_password"))
+
+        insp_bad_pw = self.client.post(
+            "/api/backup/inspect",
+            files={"file": ("bak.csbak", enc_bak.content, "application/octet-stream")},
+            data={"password": "WrongPassword99"},
+        )
+        self.assertEqual(insp_bad_pw.status_code, 400)
+
+        insp_ok = self.client.post(
+            "/api/backup/inspect",
+            files={"file": ("bak.csbak", enc_bak.content, "application/octet-stream")},
+            data={"password": "VaultPass2026"},
+        )
+        self.assertEqual(insp_ok.status_code, 200, insp_ok.text)
+        self.assertTrue(insp_ok.json().get("encrypted"))
+
+        # 7) توليد شهادة TLS محلية لـ HTTPS
+        cert_p, key_p = crypto_utils.ensure_local_tls_cert(cert_dir=db.DATA_DIR / "certs", lan_ips=["192.168.1.50"], hostname="gov-srv")
+        self.assertTrue(cert_p.exists() and b"BEGIN CERTIFICATE" in cert_p.read_bytes())
+        self.assertTrue(key_p.exists() and b"BEGIN PRIVATE KEY" in key_p.read_bytes())
+
+        # 8) العلامة المائية (DLP Watermark) في تقارير الطباعة
+        rep_html = self.client.get("/api/followup/report-html")
+        self.assertEqual(rep_html.status_code, 200)
+        self.assertIn("dlp-watermark", rep_html.text)
+        self.assertIn("admin", rep_html.text)
+
+        # 9) التحقق من سلامة سجل العمليات واكتشاف التلاعب المباشر في SQLite
+        v_ok = self.client.get("/api/audit/verify")
+        self.assertEqual(v_ok.status_code, 200, v_ok.text)
+        self.assertTrue(v_ok.json()["ok"])
+        self.assertGreater(v_ok.json()["verified_rows"], 0)
+
+        # محاكاة تلاعب مباشر بسطر في جدول audit_log
+        with db.Session() as s:
+            aid = s.execute(text("SELECT audit_id FROM audit_chain ORDER BY audit_id DESC LIMIT 1")).scalar()
+            s.execute(text("UPDATE audit_log SET details = 'TAMPERED' WHERE id = :aid"), {"aid": aid})
+            s.commit()
+        v_bad = self.client.get("/api/audit/verify")
+        self.assertEqual(v_bad.status_code, 200)
+        self.assertFalse(v_bad.json()["ok"])
+        self.assertGreaterEqual(v_bad.json()["issues_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

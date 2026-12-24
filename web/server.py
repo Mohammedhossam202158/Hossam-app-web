@@ -13,19 +13,21 @@ import secrets
 import shutil
 import tempfile
 import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime, time as dtime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from app import (
     attachment_store as astore,
     crew_report,
+    crypto_utils,
     database as db,
     distribution,
     favorites,
@@ -49,6 +51,33 @@ _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "[::1]", "testserver"}
 _SESSIONS_LOCK = threading.Lock()
 _SESSIONS: dict[str, dict[str, Any]] = {}
 _RESTORE_LOCK = threading.Lock()
+_LOGIN_LOCK = threading.Lock()
+_LOGIN_FAILS: dict[tuple[str, str], list[float]] = {}
+_LOGIN_LOCKED_UNTIL: dict[tuple[str, str], float] = {}
+
+
+def _max_login_attempts() -> int:
+    return max(3, int(os.environ.get("CORRESPONDENCE_MAX_LOGIN_ATTEMPTS", "5")))
+
+
+def _lockout_seconds() -> int:
+    return max(60, int(os.environ.get("CORRESPONDENCE_LOCKOUT_MINUTES", "15")) * 60)
+
+
+def _session_idle_seconds() -> int:
+    return max(60, int(os.environ.get("CORRESPONDENCE_SESSION_IDLE_MIN", "30")) * 60)
+
+
+def _session_max_seconds() -> int:
+    return max(300, int(os.environ.get("CORRESPONDENCE_SESSION_MAX_HOURS", "8")) * 3600)
+
+
+def _client_ip(request: Request) -> str:
+    return (request.client.host if request.client else "") or "local"
+
+
+def _is_https_request(request: Request) -> bool:
+    return request.url.scheme == "https" or (request.headers.get("x-forwarded-proto") or "").lower() == "https"
 
 
 # ---------------------------------------------------------------- Helpers
@@ -130,19 +159,30 @@ def _parse_bool(val: str | bool | None) -> bool | None:
 
 
 def _session_data(request: Request) -> tuple[str | None, dict[str, Any] | None]:
+    allow_qtok = os.environ.get("CORRESPONDENCE_ALLOW_QUERY_TOKEN", "").strip().lower() in ("1", "true", "yes")
     tok = (
         request.cookies.get(COOKIE_NAME)
         or (request.headers.get("x-session-token") or "").strip()
-        or (request.query_params.get("token") or "").strip()
+        or ((request.query_params.get("token") or "").strip() if allow_qtok else "")
     )
     if not tok:
         return None, None
+    now = time.time()
+    idle_limit = _session_idle_seconds()
+    max_limit = _session_max_seconds()
     with _SESSIONS_LOCK:
         entry = _SESSIONS.get(tok)
-    if not entry:
-        return None, None
+        if not entry:
+            return None, None
+        created = float(entry.get("created_at") or now)
+        last_seen = float(entry.get("last_seen") or now)
+        if (now - last_seen) > idle_limit or (now - created) > max_limit:
+            _SESSIONS.pop(tok, None)
+            return None, None
+        entry["last_seen"] = now
+        uid = entry.get("user_id")
+        view_as = entry.get("view_as")
     # Refresh user active/role state from DB so role changes or deactivation apply immediately
-    uid = entry.get("user_id")
     with db.Session() as s:
         u = s.get(db.User, uid)
         if u is None or not u.is_active:
@@ -150,29 +190,32 @@ def _session_data(request: Request) -> tuple[str | None, dict[str, Any] | None]:
                 _SESSIONS.pop(tok, None)
             return None, None
         cu = CurrentUser(u.id, u.username, u.full_name or "", u.role, u.person_id, u.branch_id)
-    return tok, {"user": cu, "view_as": entry.get("view_as")}
+    return tok, {"user": cu, "view_as": view_as}
 
 
 def _create_session(user: CurrentUser) -> str:
     tok = secrets.token_urlsafe(32)
+    now = time.time()
     with _SESSIONS_LOCK:
-        _SESSIONS[tok] = {"user_id": user.id, "view_as": None}
+        _SESSIONS[tok] = {"user_id": user.id, "view_as": None, "created_at": now, "last_seen": now}
     return tok
 
 
-def _set_cookie(resp: Response, token: str) -> None:
+def _set_cookie(request: Request, resp: Response, token: str) -> None:
+    is_https = _is_https_request(request)
     resp.set_cookie(
         key=COOKIE_NAME,
         value=token,
         httponly=True,
         samesite="lax",
-        secure=False,  # localhost http://127.0.0.1
+        secure=is_https,
         path="/",
     )
 
 
-def _clear_cookie(resp: Response) -> None:
-    resp.delete_cookie(key=COOKIE_NAME, path="/")
+def _clear_cookie(request: Request, resp: Response) -> None:
+    is_https = _is_https_request(request)
+    resp.delete_cookie(key=COOKIE_NAME, path="/", secure=is_https, samesite="lax")
 
 
 def _record_dict(rec, wf=None, fav_marks: list[dict] | None = None) -> dict[str, Any]:
@@ -245,7 +288,11 @@ def _safe_filename(name: str) -> str:
 
 
 def _printable_html(inner_html: str, title: str) -> str:
-    """تغليف HTML التقرير بأزرار طباعة/حفظ PDF محلية (بدون أي مكتبات خارجية)."""
+    """تغليف HTML التقرير بأزرار طباعة/حفظ PDF محلية مع علامة مائية (Watermark) لردع التسريب."""
+    me = security.current()
+    who = f"{me.full_name} ({me.username})" if me else "system"
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    wm_text = f"{who} • {stamp}".replace("<", "").replace(">", "")
     bar = (
         '<div class="no-print" style="position:sticky;top:0;z-index:99;background:#0f172a;color:#fff;'
         'padding:10px 18px;display:flex;gap:10px;align-items:center;justify-content:space-between;'
@@ -257,7 +304,16 @@ def _printable_html(inner_html: str, title: str) -> str:
         '<button onclick="window.close()" style="background:#334155;color:#fff;border:0;border-radius:8px;'
         'padding:8px 14px;cursor:pointer;font-family:inherit">إغلاق</button>'
         '</div></div>'
-        '<style>@media print{.no-print{display:none!important;}}</style>'
+        f'<div class="dlp-watermark" aria-hidden="true">{wm_text}</div>'
+        f'<div class="dlp-footer">نسخة مُصدرة بواسطة: {wm_text}</div>'
+        '<style>'
+        '.dlp-watermark{position:fixed;inset:0;pointer-events:none;z-index:50;display:flex;align-items:center;'
+        'justify-content:center;font-size:34px;font-weight:800;color:rgba(15,23,42,0.06);'
+        'transform:rotate(-28deg);user-select:none;white-space:nowrap;font-family:Cairo,Tahoma,sans-serif;}'
+        '.dlp-footer{margin-top:18px;padding-top:8px;border-top:1px dashed #cbd5e1;font-size:11px;color:#64748b;'
+        'text-align:center;font-family:Cairo,Tahoma,sans-serif;direction:rtl;}'
+        '@media print{.no-print{display:none!important;}.dlp-watermark{color:rgba(15,23,42,0.09)!important;}}'
+        '</style>'
     )
     if "<body" in inner_html.lower():
         return re.sub(r"(<body[^>]*>)", r"\1" + bar, inner_html, count=1, flags=re.IGNORECASE)
@@ -337,9 +393,19 @@ async def _local_security_and_session_middleware(request: Request, call_next):
             response = JSONResponse({"detail": str(exc)}, status_code=400)
 
     if request.url.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "no-store"
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["Pragma"] = "no-cache"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; "
+        "frame-ancestors 'self'; base-uri 'self'"
+    )
+    if _is_https_request(request):
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
@@ -401,7 +467,7 @@ def api_bootstrap():
 
 
 @app.post("/api/auth/first-run")
-def api_first_run(payload: dict[str, Any]):
+def api_first_run(request: Request, payload: dict[str, Any]):
     username = str(payload.get("username") or "").strip()
     full_name = str(payload.get("full_name") or "").strip()
     password = str(payload.get("password") or "")
@@ -412,23 +478,65 @@ def api_first_run(payload: dict[str, Any]):
     me = security.current()
     assert me is not None
     tok = _create_session(me)
+    sv.log_security_event("login_success", "auth", me.id, {"ip": _client_ip(request), "first_run": True}, user=me)
     resp = JSONResponse({"ok": True, "username": me.username, "token": tok})
-    _set_cookie(resp, tok)
+    _set_cookie(request, resp, tok)
     return resp
 
 
 @app.post("/api/auth/login")
-def api_login(payload: dict[str, Any]):
+def api_login(request: Request, payload: dict[str, Any]):
     username = str(payload.get("username") or "").strip()
     password = str(payload.get("password") or "")
+    ip = _client_ip(request)
+    key = (username.lower(), ip)
+    now = time.time()
+    lock_secs = _lockout_seconds()
+    max_attempts = _max_login_attempts()
+
+    with _LOGIN_LOCK:
+        locked_until = _LOGIN_LOCKED_UNTIL.get(key, 0.0)
+        if locked_until > now:
+            rem_min = max(1, int((locked_until - now + 59) // 60))
+            return JSONResponse(
+                {"detail": f"تم قفل تسجيل الدخول مؤقتاً بسبب تكرار المحاولات الخاطئة. حاول بعد {rem_min} دقيقة."},
+                status_code=429,
+            )
+
     ok, msg = sv.authenticate(username, password)
     if not ok:
+        locked_now = False
+        with _LOGIN_LOCK:
+            window = [t for t in _LOGIN_FAILS.get(key, []) if (now - t) <= lock_secs]
+            window.append(now)
+            _LOGIN_FAILS[key] = window
+            if len(window) >= max_attempts:
+                _LOGIN_LOCKED_UNTIL[key] = now + lock_secs
+                _LOGIN_FAILS.pop(key, None)
+                locked_now = True
+        sv.log_security_event(
+            "login_locked" if locked_now else "login_failed",
+            "auth",
+            None,
+            {"username": username, "ip": ip},
+        )
+        if locked_now:
+            return JSONResponse(
+                {"detail": f"تم قفل الحساب مؤقتاً لمدة {lock_secs // 60} دقيقة بعد {max_attempts} محاولات دخول خاطئة."},
+                status_code=429,
+            )
         return JSONResponse({"detail": msg or "بيانات الدخول غير صحيحة."}, status_code=401)
+
+    with _LOGIN_LOCK:
+        _LOGIN_FAILS.pop(key, None)
+        _LOGIN_LOCKED_UNTIL.pop(key, None)
+
     me = security.current()
     assert me is not None
     tok = _create_session(me)
+    sv.log_security_event("login_success", "auth", me.id, {"ip": ip}, user=me)
     resp = JSONResponse({"ok": True, "username": me.username, "role": me.role, "token": tok})
-    _set_cookie(resp, tok)
+    _set_cookie(request, resp, tok)
     return resp
 
 
@@ -438,10 +546,12 @@ def api_logout(request: Request):
     if tok:
         with _SESSIONS_LOCK:
             _SESSIONS.pop(tok, None)
-    if security.current() is not None:
+    me = security.current()
+    if me is not None:
+        sv.log_security_event("logout", "auth", me.id, {"ip": _client_ip(request)}, user=me)
         sv.logout()
     resp = JSONResponse({"ok": True})
-    _clear_cookie(resp)
+    _clear_cookie(request, resp)
     return resp
 
 
@@ -900,10 +1010,17 @@ def _load_attachment(kind: str, att_id: int):
 
 
 @app.get("/api/attachments/{kind}/{att_id}/file")
-def api_serve_attachment(kind: str, att_id: int, download: bool = False):
+def api_serve_attachment(request: Request, kind: str, att_id: int, download: bool = False):
     att = _load_attachment(kind, att_id)
     target = sv.attachment_target(att)
     links.check_safe_launch(target)
+    rec_id = getattr(att, "correspondence_id", None) or getattr(att, "signal_id", None)
+    sv.log_security_event(
+        "attachment_download" if download else "attachment_view",
+        kind,
+        rec_id,
+        {"attachment_id": att_id, "file_name": att.file_name or "", "ip": _client_ip(request)},
+    )
     if links.is_url(target):
         sv._note_attachment_opened(att, record_dist_open=sv.is_current_commander())
         return JSONResponse({"url": target})
@@ -1441,8 +1558,15 @@ def api_list_audit(
     })
 
 
+@app.get("/api/audit/verify")
+def api_verify_audit():
+    security.require("view_audit")
+    return _clean(crypto_utils.verify_audit_chain())
+
+
 @app.get("/api/audit/export-excel")
 def api_export_audit_excel(
+    request: Request,
     text: str = "",
     date_from: str | None = None,
     date_to: str | None = None,
@@ -1450,6 +1574,7 @@ def api_export_audit_excel(
 ):
     security.require("view_audit")
     rows = sv.list_audit(text=text, limit=limit, date_from=_parse_date(date_from), date_to=_parse_date(date_to))
+    sv.log_security_event("export_audit", "audit", None, {"count": len(rows), "ip": _client_ip(request)})
     path = reports.export_audit(rows, {}, lambda d: d or "")
     return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
@@ -1486,10 +1611,16 @@ def api_backup_info():
 
 
 @app.post("/api/backup/inspect")
-async def api_inspect_backup(file: UploadFile = File(...)):
+async def api_inspect_backup(file: UploadFile = File(...), password: str = Form("")):
     security.require("restore")
+    raw = await file.read()
+    encrypted = crypto_utils.is_encrypted_backup(raw)
+    if encrypted:
+        if not password.strip():
+            return {"encrypted": True, "requires_password": True}
+        raw = crypto_utils.decrypt_backup_bytes(raw, password)
     with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-        shutil.copyfileobj(file.file, tmp)
+        tmp.write(raw)
         tmp_path = Path(tmp.name)
     try:
         info = sv.inspect_backup_archive(tmp_path)
@@ -1498,21 +1629,43 @@ async def api_inspect_backup(file: UploadFile = File(...)):
             tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
-    return _clean(info)
+    info_out = dict(info) if isinstance(info, dict) else {"info": info}
+    info_out["encrypted"] = encrypted
+    return _clean(info_out)
 
 
 @app.post("/api/backup/quick")
-def api_quick_backup(include_files: bool = True):
+def api_quick_backup(request: Request, include_files: bool = True):
+    security.require("backup")
+    pwd = (request.headers.get("x-backup-password") or "").strip()
     path = sv.quick_backup(include_files=include_files)
+    sv.log_security_event(
+        "backup_download",
+        "system",
+        None,
+        {"include_files": include_files, "encrypted": bool(pwd), "ip": _client_ip(request)},
+    )
+    if pwd:
+        enc_bytes = crypto_utils.encrypt_backup_bytes(path.read_bytes(), pwd)
+        enc_name = path.stem + ".csbak"
+        return Response(
+            content=enc_bytes,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{enc_name}"'},
+        )
     return FileResponse(path=str(path), filename=path.name, media_type="application/zip")
 
 
 @app.post("/api/backup/restore")
-async def api_restore_backup(file: UploadFile = File(...)):
+async def api_restore_backup(request: Request, file: UploadFile = File(...), password: str = Form("")):
     security.require("restore")
+    raw = await file.read()
+    encrypted = crypto_utils.is_encrypted_backup(raw)
+    if encrypted:
+        raw = crypto_utils.decrypt_backup_bytes(raw, password)
     with _RESTORE_LOCK:
         with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-            shutil.copyfileobj(file.file, tmp)
+            tmp.write(raw)
             tmp_path = Path(tmp.name)
         try:
             res = sv.restore_from_archive(tmp_path)
@@ -1521,4 +1674,5 @@ async def api_restore_backup(file: UploadFile = File(...)):
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
-    return _clean({"ok": True, "result": res})
+    sv.log_security_event("backup_restore", "system", None, {"encrypted": encrypted, "ip": _client_ip(request)})
+    return _clean({"ok": True, "result": res, "encrypted": encrypted})

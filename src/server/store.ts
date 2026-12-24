@@ -49,7 +49,7 @@ export const PERMISSIONS: Record<string, string[]> = {
   manage_lists: ['admin', 'editor'],
   manage_users: ['admin'],
   view_audit: ['admin'],
-  backup: ['admin', 'editor'],
+  backup: ['admin'],
   restore: ['admin'],
   mark_seen: ['admin'],
   complete_workflow: ['admin'],
@@ -284,11 +284,14 @@ export function verifyPassword(password: string, stored: string): boolean {
 }
 
 export function validatePassword(password: string): void {
-  if (!password || password.length < 6) {
-    throw new AppError('كلمة المرور يجب ألا تقل عن 6 أحرف.');
+  if (!password || password.length < 8) {
+    throw new AppError('كلمة المرور يجب ألا تقل عن 8 أحرف.');
   }
   if (password !== password.trim()) {
     throw new AppError('كلمة المرور يجب ألا تبدأ أو تنتهي بمسافة.');
+  }
+  if (!/\p{L}/u.test(password) || !/\d/.test(password)) {
+    throw new AppError('كلمة المرور يجب أن تحتوي على حروف وأرقام معاً.');
   }
 }
 

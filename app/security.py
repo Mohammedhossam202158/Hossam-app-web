@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 ROLES = {"admin": "مدير النظام", "editor": "محرر", "viewer": "مشاهد"}
-MIN_PASSWORD_LEN = 6
+MIN_PASSWORD_LEN = 8
 _SCHEME = "pbkdf2_sha256"
 _ITERATIONS = 200_000
 
@@ -24,7 +24,7 @@ PERMISSIONS: dict[str, frozenset[str]] = {
     "manage_lists": frozenset({"admin", "editor"}),     # إدارة القوائم (الجهات/الأفرع/الأقسام/الأشخاص): المدير والمحرر
     "manage_users": frozenset({"admin"}),
     "view_audit": frozenset({"admin"}),
-    "backup": frozenset({"admin", "editor"}),           # أخذ النسخ الاحتياطية: المدير والمحرر
+    "backup": frozenset({"admin"}),                     # أخذ النسخ الاحتياطية: المدير فقط (منع تسريب القاعدة الكاملة)
     "restore": frozenset({"admin"}),                    # استعادة نسخة (تستبدل كل البيانات): المدير فقط
     "mark_seen": frozenset({"admin"}),                  # تعليم «Seen by CO»: من حساب المدير (القائد)
     "complete_workflow": frozenset({"admin"}),          # اعتماد إنجاز العرض + إعادة فتح أي مهمة (عرض/رد): للمدير فقط
@@ -130,4 +130,6 @@ def validate_password(password: str) -> str | None:
         return f"كلمة المرور يجب ألا تقل عن {MIN_PASSWORD_LEN} أحرف."
     if password != password.strip():
         return "كلمة المرور يجب ألا تبدأ أو تنتهي بمسافة."
+    if not any(c.isalpha() for c in password) or not any(c.isdigit() for c in password):
+        return "كلمة المرور يجب أن تحتوي على حروف وأرقام معاً."
     return None
