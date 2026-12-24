@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
+import * as XLSX from 'xlsx';
 import {
   buildCrewReportHtml,
   buildDashboard,
@@ -16,11 +17,13 @@ import type { LookupKind, RecordKind, User } from './src/server/store.ts';
 import {
   ATTACH_DIR,
   AppError,
+  DATA_DIR,
   LOOKUP_KINDS,
   PERMISSIONS,
   PermissionDenied,
   ROLES,
   STATUSES,
+  STORE_PATH,
   VIEW_MODE_LABELS,
   hashPassword,
   store,
@@ -381,13 +384,47 @@ app.get('/api/records/:kind/export-excel', (req, res) => {
   res.send(buf);
 });
 
+function excelFromRows(rows: Record<string, unknown>[], sheetName = 'Sheet1'): Buffer {
+  const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ 'لا توجد بيانات': '' }]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
+  return Buffer.from(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+}
+
+function relatedRecordsFor(kind: RecordKind, cid: number) {
+  const otherIds = new Set<number>();
+  for (const link of store.data.related_links) {
+    if (link.kind !== kind) continue;
+    if (link.a === cid) otherIds.add(link.b);
+    else if (link.b === cid) otherIds.add(link.a);
+  }
+  return Array.from(otherIds)
+    .map((id) => store.data.records.find((r) => r.kind === kind && r.id === id && !r.is_deleted))
+    .filter((r): r is NonNullable<typeof r> => Boolean(r))
+    .map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      type: r.type,
+      number: r.number,
+      title: r.title,
+      date: r.date,
+      status: r.status,
+    }));
+}
+
 app.get('/api/records/:kind/:cid', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'view');
   const kind = parseKind(req.params.kind);
   const cid = Number(req.params.cid);
   const rec = store.data.records.find((r) => r.kind === kind && r.id === cid && !r.is_deleted);
   if (!rec) throw new AppError('السجل غير موجود.', 404);
-  res.json(store.recordDict(rec, me));
+  const allPres = store.data.presentations.filter((p) => p.kind === kind && p.record_id === cid);
+  res.json({
+    ...store.recordDict(rec, me),
+    presentations: allPres.filter((p) => p.purpose !== 'response'),
+    resp_tasks: allPres.filter((p) => p.purpose === 'response'),
+    related: relatedRecordsFor(kind, cid),
+  });
 });
 
 app.post('/api/records/:kind', (req, res) => {
@@ -458,6 +495,160 @@ app.post('/api/records/:kind/mark-seen', (req, res) => {
   res.json({ updated });
 });
 
+app.post('/api/records/:kind/:cid/unmark-seen', (req, res) => {
+  const me = getAuth(req).currentUser;
+  if (!me) throw new PermissionDenied('يجب تسجيل الدخول أولًا.', 401);
+  if (!store.can(me, 'mark_seen') && store.data.commander_user_id !== me.id) {
+    throw new PermissionDenied();
+  }
+  const kind = parseKind(req.params.kind);
+  const cid = Number(req.params.cid);
+  const rec = store.data.records.find((r) => r.kind === kind && r.id === cid && !r.is_deleted);
+  if (!rec) throw new AppError('السجل غير موجود.', 404);
+  rec.seen_by_co = false;
+  rec.seen_at = null;
+  store.audit(me, 'unmark_seen', kind, cid, `إلغاء علامة (شاهدها القائد) للسجل رقم ${rec.number}`);
+  store.save();
+  res.json({ ok: true });
+});
+
+app.get('/api/records/:kind/:cid/related', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view');
+  const kind = parseKind(req.params.kind);
+  const cid = Number(req.params.cid);
+  res.json({ items: relatedRecordsFor(kind, cid) });
+});
+
+app.post('/api/records/:kind/:cid/related', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const kind = parseKind(req.params.kind);
+  const cid = Number(req.params.cid);
+  const otherId = Number(req.body?.other_id);
+  if (!otherId || otherId === cid) throw new AppError('اختر سجلاً آخر صالحاً للربط.');
+  const a = Math.min(cid, otherId);
+  const b = Math.max(cid, otherId);
+  const exists = store.data.related_links.some((l) => l.kind === kind && l.a === a && l.b === b);
+  if (!exists) {
+    store.data.related_links.push({ kind, a, b });
+    store.audit(me, 'link_related', kind, cid, `ربط سجل #${cid} بالسجل #${otherId}`);
+    store.save();
+  }
+  res.json({ ok: true, items: relatedRecordsFor(kind, cid) });
+});
+
+app.delete('/api/records/:kind/:cid/related/:other_id', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const kind = parseKind(req.params.kind);
+  const cid = Number(req.params.cid);
+  const otherId = Number(req.params.other_id);
+  const a = Math.min(cid, otherId);
+  const b = Math.max(cid, otherId);
+  const idx = store.data.related_links.findIndex((l) => l.kind === kind && l.a === a && l.b === b);
+  if (idx >= 0) {
+    store.data.related_links.splice(idx, 1);
+    store.audit(me, 'unlink_related', kind, cid, `فك ربط السجل #${cid} عن #${otherId}`);
+    store.save();
+  }
+  res.json({ ok: true, items: relatedRecordsFor(kind, cid) });
+});
+
+app.get('/api/records/:kind/:cid/history', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view');
+  const kind = parseKind(req.params.kind);
+  const cid = Number(req.params.cid);
+  const items = store.data.audit
+    .filter((a) => a.entity === kind && a.entity_id === cid)
+    .map((a) => ({
+      id: a.id,
+      at: a.timestamp,
+      username: a.username,
+      action: a.action,
+      details: a.details,
+    }));
+  res.json({ items });
+});
+
+app.post('/api/records/:kind/:cid/presentations', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const kind = parseKind(req.params.kind);
+  const cid = Number(req.params.cid);
+  const rec = store.data.records.find((r) => r.kind === kind && r.id === cid && !r.is_deleted);
+  if (!rec) throw new AppError('السجل غير موجود.', 404);
+  const targetType = String(req.body?.target_type || 'person');
+  const targetIds = Array.isArray(req.body?.target_ids) ? req.body.target_ids.map(Number).filter(Boolean) : [];
+  const purpose = String(req.body?.purpose || 'present') === 'response' ? 'response' : 'present';
+  let added = 0;
+  for (const tid of targetIds) {
+    const dup = store.data.presentations.find(
+      (p) =>
+        p.kind === kind &&
+        p.record_id === cid &&
+        p.purpose === purpose &&
+        p.target_type === targetType &&
+        p.target_id === tid
+    );
+    if (dup) continue;
+    const tName = store.getLookupName(targetType as LookupKind, tid) || `${targetType}#${tid}`;
+    store.data.presentations.push({
+      id: store.nextId(),
+      kind,
+      record_id: cid,
+      purpose,
+      target_type: targetType,
+      target_id: tid,
+      target_name: tName,
+      deadline: purpose === 'response' ? rec.response_deadline : rec.presentation_deadline,
+      immediate: purpose === 'response' ? rec.response_immediate : rec.presentation_immediate,
+      completed_at: null,
+      completed_by: null,
+      reply_id: null,
+      no_outgoing_note: '',
+      created_at: nowIso(),
+    });
+    added += 1;
+  }
+  if (added > 0) {
+    if (purpose === 'response') rec.response_required = true;
+    else rec.presentation_required = true;
+    store.audit(me, 'assign_presentation', kind, cid, `إسناد ${added} مهمة (${purpose}) للسجل #${cid}`);
+    store.save();
+  }
+  res.json({ added });
+});
+
+app.post('/api/records/:kind/:cid/reply', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'create');
+  const kind = parseKind(req.params.kind);
+  const cid = Number(req.params.cid);
+  const orig = store.data.records.find((r) => r.kind === kind && r.id === cid && !r.is_deleted);
+  if (!orig) throw new AppError('السجل الأصلي غير موجود.', 404);
+  const number = String(req.body?.number || '').trim();
+  if (!number) throw new AppError('أدخل رقم الرد الصادر.');
+  const replyId = store.saveRecord(me, kind, null, {
+    type: 'صادر',
+    number,
+    title: `رد على: ${orig.title}`,
+    date: todayIso(),
+    party: orig.party,
+    origin_entity_id: orig.recipient_entity_id || orig.origin_entity_id,
+    recipient_entity_id: orig.origin_entity_id || orig.recipient_entity_id,
+    department_id: orig.department_id,
+    status: 'مغلق',
+    notes: `رد صادر على ${kind === 'signal' ? 'الإشارة' : 'المكاتبة'} رقم ${orig.number}`,
+    new_links: Array.isArray(req.body?.attachments) ? req.body.attachments : [],
+  });
+  if (req.body?.link !== false) {
+    const a = Math.min(cid, replyId);
+    const b = Math.max(cid, replyId);
+    if (!store.data.related_links.some((l) => l.kind === kind && l.a === a && l.b === b)) {
+      store.data.related_links.push({ kind, a, b });
+    }
+  }
+  store.audit(me, 'create_reply', kind, replyId, `إنشاء رد صادر رقم ${number} على السجل #${cid}`);
+  store.save();
+  res.json({ id: replyId });
+});
+
 // ---------------------------------------------------------------- Attachments
 app.post('/api/attachments/upload', uploadMem.single('file'), (req, res) => {
   store.require(getAuth(req).currentUser, 'create');
@@ -473,6 +664,64 @@ app.post('/api/attachments/upload', uploadMem.single('file'), (req, res) => {
   const dest = path.join(dir, `${crypto.randomBytes(4).toString('hex')}_${origName}`);
   fs.writeFileSync(dest, file.buffer);
   res.json({ name: origName, link: dest });
+});
+
+app.post('/api/records/:kind/:cid/attachments', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const kind = parseKind(req.params.kind);
+  const cid = Number(req.params.cid);
+  const rec = store.data.records.find((r) => r.kind === kind && r.id === cid && !r.is_deleted);
+  if (!rec) throw new AppError('السجل غير موجود.', 404);
+  const name = String(req.body?.name || '').trim();
+  const link = String(req.body?.link || '').trim();
+  const description = String(req.body?.description || '').trim();
+  if (!link) throw new AppError('أدخل رابط أو مسار المرفق.');
+  checkSafeAttachment(link);
+  const att = {
+    id: store.nextId(),
+    kind,
+    record_id: cid,
+    file_name: name || path.basename(link) || 'مرفق',
+    description,
+    storage_path: link,
+    att_kind: (isUrl(link) ? 'link' : 'file') as 'file' | 'link',
+  };
+  store.data.attachments.push(att);
+  store.audit(me, 'attachment_add', kind, cid, `إضافة مرفق: ${att.file_name}`);
+  store.save();
+  res.json({ id: att.id });
+});
+
+app.put('/api/attachments/:kind/:att_id', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const kind = parseKind(req.params.kind);
+  const attId = Number(req.params.att_id);
+  const att = store.data.attachments.find((a) => a.kind === kind && a.id === attId);
+  if (!att) throw new AppError('المرفق غير موجود.', 404);
+  const name = String(req.body?.name || '').trim();
+  if (name) att.file_name = name;
+  if (req.body?.description !== undefined) att.description = String(req.body.description || '').trim();
+  if (req.body?.link !== undefined && String(req.body.link).trim()) {
+    const link = String(req.body.link).trim();
+    checkSafeAttachment(link);
+    att.storage_path = link;
+    att.att_kind = isUrl(link) ? 'link' : 'file';
+  }
+  store.audit(me, 'attachment_update', kind, att.record_id, `تعديل مرفق: ${att.file_name}`);
+  store.save();
+  res.json({ ok: true });
+});
+
+app.delete('/api/attachments/:kind/:att_id', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const kind = parseKind(req.params.kind);
+  const attId = Number(req.params.att_id);
+  const idx = store.data.attachments.findIndex((a) => a.kind === kind && a.id === attId);
+  if (idx < 0) throw new AppError('المرفق غير موجود.', 404);
+  const [removed] = store.data.attachments.splice(idx, 1);
+  store.audit(me, 'attachment_delete', kind, removed.record_id, `حذف مرفق: ${removed.file_name}`);
+  store.save();
+  res.json({ ok: true });
 });
 
 app.get('/api/attachments/:kind/:att_id/file', (req, res) => {
@@ -524,6 +773,48 @@ app.post('/api/presentations/:pid/complete', (req, res) => {
     rec.response_status = 'done';
   }
   store.audit(me, 'complete', pres.kind, pres.record_id, `إنجاز متابعة: ${pres.no_outgoing_note || 'تم الإنجاز'}`);
+  store.save();
+  res.json({ ok: true });
+});
+
+app.post('/api/presentations/:pid/reopen', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'complete_workflow');
+  const pid = Number(req.params.pid);
+  const pres = store.data.presentations.find((p) => p.id === pid);
+  if (!pres) throw new AppError('المهمة غير موجودة.', 404);
+  const reason = String(req.body?.reason || '').trim();
+  pres.completed_at = null;
+  pres.completed_by = null;
+  pres.reply_id = null;
+  pres.no_outgoing_note = '';
+  const rec = store.data.records.find((r) => r.kind === pres.kind && r.id === pres.record_id);
+  if (rec && pres.purpose === 'response') {
+    rec.response_status = 'pending';
+  }
+  store.audit(me, 'reopen', pres.kind, pres.record_id, `إعادة فتح متابعة${reason ? `: ${reason}` : ''}`);
+  store.save();
+  res.json({ ok: true });
+});
+
+app.delete('/api/presentations/:pid', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const pid = Number(req.params.pid);
+  const idx = store.data.presentations.findIndex((p) => p.id === pid);
+  if (idx < 0) throw new AppError('المهمة غير موجودة.', 404);
+  const [removed] = store.data.presentations.splice(idx, 1);
+  store.audit(me, 'remove_presentation', removed.kind, removed.record_id, `حذف مهمة (${removed.target_name})`);
+  store.save();
+  res.json({ ok: true });
+});
+
+app.put('/api/presentations/:pid/deadline', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const pid = Number(req.params.pid);
+  const pres = store.data.presentations.find((p) => p.id === pid);
+  if (!pres) throw new AppError('المهمة غير موجودة.', 404);
+  pres.deadline = req.body?.deadline ? String(req.body.deadline).trim() : null;
+  if (req.body?.immediate !== undefined) pres.immediate = Boolean(req.body.immediate);
+  store.audit(me, 'update_deadline', pres.kind, pres.record_id, `تحديث موعد متابعة (${pres.target_name})`);
   store.save();
   res.json({ ok: true });
 });
@@ -607,25 +898,135 @@ app.post('/api/distribution/confirm', (req, res) => {
   res.json({ ok: true, confirmed_at: dist.confirmed_at });
 });
 
+app.get('/api/distribution/timeline', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view');
+  const kind = parseKind(String(req.query.kind || 'correspondence'));
+  const recordId = Number(req.query.record_id);
+  const targetType = String(req.query.target_type || '');
+  const targetId = Number(req.query.target_id);
+  const dist = store.data.distributions.find(
+    (d) => d.kind === kind && d.record_id === recordId && d.target_type === targetType && d.target_id === targetId
+  );
+  const events: Array<{ event: string; at: string; by: string; note: string }> = [];
+  if (dist) {
+    if (dist.distributed_at) events.push({ event: 'توزيع إلكتروني', at: dist.distributed_at, by: '', note: dist.target_name });
+    if (dist.opened_at) events.push({ event: 'فتح المرفق', at: dist.opened_at, by: '', note: '' });
+    if (dist.confirmed_at) events.push({ event: 'تأكيد الاطلاع', at: dist.confirmed_at, by: dist.confirmed_by || '', note: '' });
+  }
+  res.json({ events });
+});
+
+app.get('/api/distribution/fixed-targets', (req, res) => {
+  store.require(getAuth(req).currentUser, 'manage_lists');
+  res.json(store.data.fixed_targets || { branch: [], person: [], position: [] });
+});
+
+app.put('/api/distribution/fixed-targets', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'manage_lists');
+  const targets = {
+    branch: Array.isArray(req.body?.branch) ? req.body.branch.map(Number).filter(Boolean) : [],
+    person: Array.isArray(req.body?.person) ? req.body.person.map(Number).filter(Boolean) : [],
+    position: Array.isArray(req.body?.position) ? req.body.position.map(Number).filter(Boolean) : [],
+  };
+  store.data.fixed_targets = targets;
+  store.audit(me, 'fixed_targets', 'system', null, 'تحديث جهات التوزيع الثابتة');
+  store.save();
+  res.json({ ok: true, targets });
+});
+
+app.get('/api/distribution/export-excel', (req, res) => {
+  const aReq = getAuth(req);
+  const me = store.require(aReq.currentUser, 'export');
+  const scopeUser = store.effectiveTargetUser(me, aReq.viewAs, true);
+  const statusFilter = String(req.query.status || 'all');
+  const rows = store.data.distributions
+    .map((d) => {
+      const rec = store.data.records.find((r) => r.kind === d.kind && r.id === d.record_id && !r.is_deleted);
+      if (!rec) return null;
+      if (statusFilter === 'pending' && d.confirmed_at) return null;
+      if (statusFilter === 'confirmed' && !d.confirmed_at) return null;
+      if (scopeUser && !store.userMatchesTarget(scopeUser, d.target_type, d.target_id)) return null;
+      return {
+        'النوع': d.kind === 'signal' ? 'إشارة' : 'مكاتبة',
+        'الرقم': rec.number,
+        'الموضوع': rec.title,
+        'الجهة المستهدفة': d.target_name,
+        'تاريخ التوزيع': d.distributed_at || '',
+        'تأكيد الاطلاع': d.confirmed_at || 'بانتظار التأكيد',
+        'المؤكد': d.confirmed_by || '',
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  const buf = excelFromRows(rows, 'التوزيع الإلكتروني');
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="distribution_${todayIso()}.xlsx"`);
+  res.send(buf);
+});
+
 // ---------------------------------------------------------------- Visits
+function visitDetailDict(v: (typeof store.data.visits)[number]) {
+  const companyName = store.getLookupName('company', v.company_id);
+  const visitTypeName = store.getLookupName('visit_type', v.visit_type_id);
+  const responsibleName = store.getLookupName('person', v.responsible_person_id);
+  const links = store.data.visit_links.filter((l) => l.visit_id === v.id);
+  const records = links
+    .map((l) => {
+      const r = store.data.records.find((x) => x.kind === l.kind && x.id === l.record_id && !x.is_deleted);
+      if (!r) return null;
+      return {
+        link_id: l.id,
+        kind: l.kind,
+        record_id: r.id,
+        role: l.role,
+        number: r.number,
+        title: r.title,
+        date: r.date,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  const reportOwner =
+    v.report_owner_type && v.report_owner_id
+      ? {
+          type: v.report_owner_type,
+          id: v.report_owner_id,
+          name: store.getLookupName(v.report_owner_type as LookupKind, v.report_owner_id),
+        }
+      : null;
+  const targetList: Array<{ target_type: string; target_id: number; target_name: string }> = [];
+  for (const [tt, ids] of Object.entries(v.targets || {})) {
+    for (const tid of ids || []) {
+      targetList.push({
+        target_type: tt,
+        target_id: tid,
+        target_name: store.getLookupName(tt as LookupKind, tid) || `${tt}#${tid}`,
+      });
+    }
+  }
+  return {
+    ...v,
+    company_name: companyName,
+    company: companyName,
+    visit_type_name: visitTypeName,
+    visit_type: visitTypeName,
+    responsible_name: responsibleName,
+    state: store.visitState(v),
+    records,
+    report_owner: reportOwner,
+    target_list: targetList,
+  };
+}
+
 app.get('/api/visits', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'view');
   const scopeUser = store.effectiveTargetUser(me, null, false);
   const q = normalizeArabic(String(req.query.text || ''));
+  const stateFilter = String(req.query.state || '');
+  const companyFilter = req.query.company_id ? Number(req.query.company_id) : null;
   const rows = store.data.visits
     .filter((v) => !v.is_deleted && store.visitMatchesScope(v, scopeUser))
-    .map((v) => {
-      const companyName = store.getLookupName('company', v.company_id);
-      const visitTypeName = store.getLookupName('visit_type', v.visit_type_id);
-      const responsibleName = store.getLookupName('person', v.responsible_person_id);
-      return {
-        ...v,
-        company_name: companyName,
-        visit_type_name: visitTypeName,
-        responsible_name: responsibleName,
-        state: store.visitState(v),
-      };
-    })
+    .filter((v) => !companyFilter || v.company_id === companyFilter)
+    .map((v) => visitDetailDict(v))
+    .filter((v) => !stateFilter || v.state.key === stateFilter)
     .filter((v) => !q || normalizeArabic(`${v.company_name} ${v.visit_type_name} ${v.subject} ${v.responsible_name} ${v.notes}`).includes(q))
     .sort((a, b) => b.start_date.localeCompare(a.start_date));
 
@@ -636,13 +1037,7 @@ app.get('/api/visits/:vid', (req, res) => {
   store.require(getAuth(req).currentUser, 'view');
   const v = store.data.visits.find((x) => x.id === Number(req.params.vid) && !x.is_deleted);
   if (!v) throw new AppError('الزيارة غير موجودة.', 404);
-  res.json({
-    ...v,
-    company_name: store.getLookupName('company', v.company_id),
-    visit_type_name: store.getLookupName('visit_type', v.visit_type_id),
-    responsible_name: store.getLookupName('person', v.responsible_person_id),
-    state: store.visitState(v),
-  });
+  res.json(visitDetailDict(v));
 });
 
 app.post('/api/visits', (req, res) => {
@@ -667,7 +1062,7 @@ app.post('/api/visits', (req, res) => {
     responsible_person_id: req.body?.responsible_person_id ? Number(req.body.responsible_person_id) : null,
     report_owner_type: req.body?.report_owner_type ? String(req.body.report_owner_type) : null,
     report_owner_id: req.body?.report_owner_id ? Number(req.body.report_owner_id) : null,
-    is_general: req.body?.targets ? false : true,
+    is_general: req.body?.is_general !== undefined ? Boolean(req.body.is_general) : !req.body?.targets,
     targets: (req.body?.targets || {}) as Record<string, number[]>,
     has_success_report: false,
     notes: String(req.body?.notes || '').trim(),
@@ -687,12 +1082,17 @@ app.put('/api/visits/:vid', (req, res) => {
   if (!v) throw new AppError('الزيارة غير موجودة.', 404);
   if (req.body?.company_id) v.company_id = Number(req.body.company_id);
   if (req.body?.visit_type_id !== undefined) v.visit_type_id = req.body.visit_type_id ? Number(req.body.visit_type_id) : null;
+  if (req.body?.subject !== undefined) v.subject = String(req.body.subject || '').trim() || v.subject;
   if (req.body?.start_date) v.start_date = String(req.body.start_date).slice(0, 10);
   if (req.body?.end_date) v.end_date = String(req.body.end_date).slice(0, 10);
   if (v.end_date < v.start_date) throw new AppError('تاريخ نهاية الزيارة قبل بدايتها.');
   if (req.body?.responsible_person_id !== undefined) {
     v.responsible_person_id = req.body.responsible_person_id ? Number(req.body.responsible_person_id) : null;
   }
+  if (req.body?.report_owner_type !== undefined) v.report_owner_type = req.body.report_owner_type ? String(req.body.report_owner_type) : null;
+  if (req.body?.report_owner_id !== undefined) v.report_owner_id = req.body.report_owner_id ? Number(req.body.report_owner_id) : null;
+  if (req.body?.is_general !== undefined) v.is_general = Boolean(req.body.is_general);
+  if (req.body?.targets !== undefined) v.targets = (req.body.targets || {}) as Record<string, number[]>;
   if (req.body?.notes !== undefined) v.notes = String(req.body.notes || '').trim();
   if (req.body?.has_success_report !== undefined) v.has_success_report = Boolean(req.body.has_success_report);
   store.audit(me, 'visit_update', 'visit', v.id, `تعديل زيارة #${v.id}`);
@@ -710,7 +1110,169 @@ app.delete('/api/visits/:vid', (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/visits/:vid/links', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const vid = Number(req.params.vid);
+  const v = store.data.visits.find((x) => x.id === vid && !x.is_deleted);
+  if (!v) throw new AppError('الزيارة غير موجودة.', 404);
+  const kind = parseKind(String(req.body?.kind || 'correspondence'));
+  const recordId = Number(req.body?.record_id);
+  const role = String(req.body?.role || 'related');
+  const existing = store.data.visit_links.find(
+    (l) => l.visit_id === vid && l.kind === kind && l.record_id === recordId && l.role === role
+  );
+  if (existing) {
+    res.json({ id: existing.id });
+    return;
+  }
+  const lid = store.nextId();
+  store.data.visit_links.push({ id: lid, visit_id: vid, kind, record_id: recordId, role });
+  if (role === 'success_report') v.has_success_report = true;
+  store.audit(me, 'visit_link', 'visit', vid, `ربط سجل (${kind}#${recordId}) بالزيارة #${vid}`);
+  store.save();
+  res.json({ id: lid });
+});
+
+app.delete('/api/visits/:vid/links', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const vid = Number(req.params.vid);
+  const v = store.data.visits.find((x) => x.id === vid && !x.is_deleted);
+  if (!v) throw new AppError('الزيارة غير موجودة.', 404);
+  const kind = parseKind(String(req.query.kind || 'correspondence'));
+  const recordId = Number(req.query.record_id);
+  const role = String(req.query.role || 'related');
+  const idx = store.data.visit_links.findIndex(
+    (l) => l.visit_id === vid && l.kind === kind && l.record_id === recordId && l.role === role
+  );
+  if (idx >= 0) {
+    store.data.visit_links.splice(idx, 1);
+    if (role === 'success_report') {
+      v.has_success_report = store.data.visit_links.some((l) => l.visit_id === vid && l.role === 'success_report');
+    }
+    store.audit(me, 'visit_unlink', 'visit', vid, `فك ربط سجل (${kind}#${recordId}) عن الزيارة #${vid}`);
+    store.save();
+  }
+  res.json({ ok: true });
+});
+
 // ---------------------------------------------------------------- Voyages & Crew Reports
+function computeVoyageStats(opts: {
+  period?: string;
+  sortBy?: string;
+  branchId?: number | null;
+  text?: string;
+  includeZero?: boolean;
+  includeUpcoming?: boolean;
+}) {
+  const period = opts.period || 'all';
+  const now = new Date();
+  const today = todayIso();
+  const voyages = store.data.voyages.filter((v) => {
+    if (v.is_deleted) return false;
+    if (!opts.includeUpcoming && v.start_at.slice(0, 10) > today) return false;
+    if (period === 'month') return v.start_at.slice(0, 7) === today.slice(0, 7);
+    if (period === 'year') return v.start_at.slice(0, 4) === today.slice(0, 4);
+    if (period === 'quarter') {
+      const qStart = new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1).toISOString().slice(0, 10);
+      return v.start_at.slice(0, 10) >= qStart;
+    }
+    return true;
+  });
+
+  const totalHours = Number(voyages.reduce((acc, v) => acc + (typeof v.sea_hours === 'number' ? v.sea_hours : 0), 0).toFixed(1));
+  const totalMiles = Number(voyages.reduce((acc, v) => acc + (typeof v.nautical_miles === 'number' ? v.nautical_miles : 0), 0).toFixed(1));
+
+  const byCatMap = new Map<string, { name: string; count: number; hours: number; miles: number }>();
+  for (const v of voyages) {
+    const cname = store.getLookupName('voyage_category', v.category_id) || 'غير محدد';
+    const cur = byCatMap.get(cname) || { name: cname, count: 0, hours: 0, miles: 0 };
+    cur.count += 1;
+    cur.hours = Number((cur.hours + (v.sea_hours || 0)).toFixed(1));
+    cur.miles = Number((cur.miles + (v.nautical_miles || 0)).toFixed(1));
+    byCatMap.set(cname, cur);
+  }
+
+  const q = normalizeArabic(opts.text || '');
+  const people = store.data.lookups.filter((l) => l.kind === 'person' && l.is_active);
+  const personRows = people
+    .filter((p) => !opts.branchId || p.branch_id === opts.branchId)
+    .map((p) => {
+      const joined = voyages.filter((v) => v.member_ids.includes(p.id));
+      const h = Number(joined.reduce((a, v) => a + (v.sea_hours || 0), 0).toFixed(1));
+      const m = Number(joined.reduce((a, v) => a + (v.nautical_miles || 0), 0).toFixed(1));
+      const last = joined.map((v) => v.start_at.slice(0, 10)).sort().pop() || '';
+      const label = [p.rank, p.name].filter(Boolean).join(' ');
+      return {
+        person_id: p.id,
+        name: label,
+        branch_id: p.branch_id || null,
+        branch_name: store.getLookupName('branch', p.branch_id || null),
+        count: joined.length,
+        voyages: joined.length,
+        hours: h,
+        miles: m,
+        last_date: last,
+      };
+    })
+    .filter((r) => (opts.includeZero ? true : r.count > 0))
+    .filter((r) => !q || normalizeArabic(`${r.name} ${r.branch_name}`).includes(q));
+
+  const sortBy = opts.sortBy || 'voyages';
+  personRows.sort((a, b) => {
+    if (sortBy === 'hours') return b.hours - a.hours || b.count - a.count;
+    if (sortBy === 'miles') return b.miles - a.miles || b.count - a.count;
+    if (sortBy === 'name') return a.name.localeCompare(b.name, 'ar');
+    return b.count - a.count || b.hours - a.hours;
+  });
+
+  return {
+    ship: {
+      period,
+      count: voyages.length,
+      hours: totalHours,
+      miles: totalMiles,
+      total_hours: totalHours,
+      total_miles: totalMiles,
+      by_category: Array.from(byCatMap.values()),
+    },
+    persons: personRows,
+  };
+}
+
+function voyageDetailDict(v: (typeof store.data.voyages)[number]) {
+  const catName = store.getLookupName('voyage_category', v.category_id);
+  const members = (v.member_ids || []).map((pid) => ({
+    id: pid,
+    person_id: pid,
+    name: store.getLookupName('person', pid) || `#${pid}`,
+  }));
+  const vlinks = store.data.voyage_links.filter((l) => l.voyage_id === v.id);
+  const mapLinks = (k: RecordKind) =>
+    vlinks
+      .filter((l) => l.kind === k)
+      .map((l) => {
+        const r = store.data.records.find((x) => x.kind === k && x.id === l.record_id && !x.is_deleted);
+        return r ? { id: r.id, record_id: r.id, kind: k, number: r.number, title: r.title, date: r.date } : null;
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  const srRec = v.success_report_id
+    ? store.data.records.find((x) => x.kind === 'correspondence' && x.id === v.success_report_id && !x.is_deleted)
+    : null;
+  return {
+    ...v,
+    category: catName,
+    category_name: catName,
+    members,
+    links: {
+      correspondence: mapLinks('correspondence'),
+      signal: mapLinks('signal'),
+    },
+    success_report: srRec ? { id: srRec.id, number: srRec.number, title: srRec.title } : null,
+    requirements: store.voyageRequirements(v),
+    state: store.voyageState(v),
+  };
+}
+
 app.get('/api/voyages', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'view');
   const scopeUser = store.effectiveTargetUser(me, null, false);
@@ -721,12 +1283,7 @@ app.get('/api/voyages', (req, res) => {
   const rows = store.data.voyages
     .filter((v) => !v.is_deleted && store.voyageMatchesScope(v, scopeUser))
     .filter((v) => !catFilter || v.category_id === catFilter)
-    .map((v) => ({
-      ...v,
-      category_name: store.getLookupName('voyage_category', v.category_id),
-      requirements: store.voyageRequirements(v),
-      state: store.voyageState(v),
-    }))
+    .map((v) => voyageDetailDict(v))
     .filter((v) => !stateFilter || v.state.key === stateFilter)
     .filter((v) => !q || normalizeArabic(`${v.name} ${v.topic} ${v.category_name} ${v.notes}`).includes(q))
     .sort((a, b) => b.start_at.localeCompare(a.start_at));
@@ -743,26 +1300,47 @@ app.get('/api/voyages', (req, res) => {
 
 app.get('/api/voyages/stats', (req, res) => {
   store.require(getAuth(req).currentUser, 'view');
-  const voyages = store.data.voyages.filter((v) => !v.is_deleted);
-  const hours = Number(
-    voyages.reduce((acc, v) => acc + (typeof v.sea_hours === 'number' ? v.sea_hours : 0), 0).toFixed(1)
+  res.json(
+    computeVoyageStats({
+      period: String(req.query.period || 'all'),
+      sortBy: String(req.query.sort_by || 'voyages'),
+      branchId: req.query.branch_id ? Number(req.query.branch_id) : null,
+      text: String(req.query.text || ''),
+      includeZero: req.query.include_zero === 'true' || req.query.include_zero === '1',
+      includeUpcoming: req.query.include_upcoming === 'true' || req.query.include_upcoming === '1',
+    })
   );
-  const miles = Number(
-    voyages.reduce((acc, v) => acc + (typeof v.nautical_miles === 'number' ? v.nautical_miles : 0), 0).toFixed(1)
-  );
-  res.json({ ship: { count: voyages.length, hours, miles }, persons: [] });
+});
+
+app.get('/api/voyages/stats/export-excel', (req, res) => {
+  store.require(getAuth(req).currentUser, 'export');
+  const st = computeVoyageStats({
+    period: String(req.query.period || 'all'),
+    sortBy: String(req.query.sort_by || 'hours'),
+    branchId: req.query.branch_id ? Number(req.query.branch_id) : null,
+    text: String(req.query.text || ''),
+    includeZero: req.query.include_zero === 'true' || req.query.include_zero === '1',
+    includeUpcoming: req.query.include_upcoming === 'true' || req.query.include_upcoming === '1',
+  });
+  const rows = st.persons.map((p) => ({
+    'الاسم': p.name,
+    'الفرع': p.branch_name || '',
+    'عدد الطلعات': p.count,
+    'ساعات الإبحار': p.hours,
+    'الأميال البحرية': p.miles,
+    'آخر طلعة': p.last_date || '',
+  }));
+  const buf = excelFromRows(rows, 'إحصائيات الإبحار');
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="voyage_stats_${todayIso()}.xlsx"`);
+  res.send(buf);
 });
 
 app.get('/api/voyages/:vid', (req, res) => {
   store.require(getAuth(req).currentUser, 'view');
   const v = store.data.voyages.find((x) => x.id === Number(req.params.vid) && !x.is_deleted);
   if (!v) throw new AppError('الطلعة غير موجودة.', 404);
-  res.json({
-    ...v,
-    category_name: store.getLookupName('voyage_category', v.category_id),
-    requirements: store.voyageRequirements(v),
-    state: store.voyageState(v),
-  });
+  res.json(voyageDetailDict(v));
 });
 
 function parseOptionalNumber(val: unknown, label: string): number | null {
@@ -838,6 +1416,87 @@ app.delete('/api/voyages/:vid', (req, res) => {
   res.json({ ok: true });
 });
 
+app.put('/api/voyages/:vid/sea-data', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const v = store.data.voyages.find((x) => x.id === Number(req.params.vid) && !x.is_deleted);
+  if (!v) throw new AppError('الطلعة غير موجودة.', 404);
+  v.sea_hours = parseOptionalNumber(req.body?.sea_hours, 'ساعات الإبحار');
+  v.nautical_miles = parseOptionalNumber(req.body?.nautical_miles, 'الأميال البحرية');
+  store.audit(me, 'voyage_sea_data', 'voyage', v.id, `تحديث بيانات الإبحار للطلعة: ${v.name}`);
+  store.save();
+  res.json({ ok: true });
+});
+
+app.put('/api/voyages/:vid/members', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const v = store.data.voyages.find((x) => x.id === Number(req.params.vid) && !x.is_deleted);
+  if (!v) throw new AppError('الطلعة غير موجودة.', 404);
+  const pids: number[] = Array.isArray(req.body?.person_ids)
+    ? Array.from(new Set(req.body.person_ids.map(Number).filter(Boolean)))
+    : [];
+  v.member_ids = pids;
+  store.audit(me, 'voyage_members', 'voyage', v.id, `تحديث المشاركين (${pids.length}) للطلعة: ${v.name}`);
+  store.save();
+  res.json({ ok: true, count: pids.length });
+});
+
+app.put('/api/voyages/:vid/crew-list', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const v = store.data.voyages.find((x) => x.id === Number(req.params.vid) && !x.is_deleted);
+  if (!v) throw new AppError('الطلعة غير موجودة.', 404);
+  v.crew_list_link = String(req.body?.link || '').trim();
+  store.audit(me, 'voyage_crew_list', 'voyage', v.id, `تحديث كشف الطاقم للطلعة: ${v.name}`);
+  store.save();
+  res.json({ ok: true });
+});
+
+app.put('/api/voyages/:vid/report', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const v = store.data.voyages.find((x) => x.id === Number(req.params.vid) && !x.is_deleted);
+  if (!v) throw new AppError('الطلعة غير موجودة.', 404);
+  v.success_report_id = req.body?.record_id ? Number(req.body.record_id) : null;
+  store.audit(me, 'voyage_report', 'voyage', v.id, `تحديث تقرير نجاح الطلعة: ${v.name}`);
+  store.save();
+  res.json({ ok: true });
+});
+
+app.post('/api/voyages/:vid/links', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const vid = Number(req.params.vid);
+  const v = store.data.voyages.find((x) => x.id === vid && !x.is_deleted);
+  if (!v) throw new AppError('الطلعة غير موجودة.', 404);
+  const kind = parseKind(String(req.body?.kind || 'correspondence'));
+  const recordId = Number(req.body?.record_id);
+  const existing = store.data.voyage_links.find(
+    (l) => l.voyage_id === vid && l.kind === kind && l.record_id === recordId
+  );
+  if (existing) {
+    res.json({ id: existing.id });
+    return;
+  }
+  const lid = store.nextId();
+  store.data.voyage_links.push({ id: lid, voyage_id: vid, kind, record_id: recordId });
+  store.audit(me, 'voyage_link', 'voyage', vid, `ربط سجل (${kind}#${recordId}) بالطلعة #${vid}`);
+  store.save();
+  res.json({ id: lid });
+});
+
+app.delete('/api/voyages/:vid/links', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'edit');
+  const vid = Number(req.params.vid);
+  const kind = parseKind(String(req.query.kind || 'correspondence'));
+  const recordId = Number(req.query.record_id);
+  const idx = store.data.voyage_links.findIndex(
+    (l) => l.voyage_id === vid && l.kind === kind && l.record_id === recordId
+  );
+  if (idx >= 0) {
+    store.data.voyage_links.splice(idx, 1);
+    store.audit(me, 'voyage_unlink', 'voyage', vid, `فك ربط سجل (${kind}#${recordId}) عن الطلعة #${vid}`);
+    store.save();
+  }
+  res.json({ ok: true });
+});
+
 app.get('/api/crew-report/html', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'view');
   res.type('html').send(buildCrewReportHtml(me, String(req.query.period || 'all'), false));
@@ -852,6 +1511,61 @@ app.get('/api/crew-report/word', (req, res) => {
 });
 
 // ---------------------------------------------------------------- Lookups
+app.get('/api/lookups/position/:pos_id/holders', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view');
+  const posId = String(Number(req.params.pos_id));
+  const pids = store.data.position_holders[posId] || [];
+  const holders = pids
+    .map((pid) => store.data.lookups.find((l) => l.kind === 'person' && l.id === pid))
+    .filter((p): p is NonNullable<typeof p> => Boolean(p))
+    .map((p) => ({ id: p.id, name: [p.rank, p.name].filter(Boolean).join(' ') }));
+  res.json({ holders });
+});
+
+app.put('/api/lookups/position/:pos_id/holders', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'manage_lists');
+  const posId = String(Number(req.params.pos_id));
+  const pids: number[] = Array.isArray(req.body?.person_ids)
+    ? Array.from(new Set(req.body.person_ids.map(Number).filter(Boolean)))
+    : [];
+  store.data.position_holders[posId] = pids;
+  store.audit(me, 'position_holders', 'position', Number(posId), `تحديث المصرّح لهم للمنصب #${posId} (${pids.length})`);
+  store.save();
+  res.json({ ok: true, count: pids.length });
+});
+
+app.get('/api/lookups/person/:person_id/positions', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view');
+  const personId = Number(req.params.person_id);
+  const positionIds: number[] = [];
+  for (const [posId, pids] of Object.entries(store.data.position_holders)) {
+    if ((pids || []).includes(personId)) positionIds.push(Number(posId));
+  }
+  res.json({ position_ids: positionIds });
+});
+
+app.put('/api/lookups/person/:person_id/positions', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'manage_lists');
+  const personId = Number(req.params.person_id);
+  const wanted = new Set<number>(
+    Array.isArray(req.body?.position_ids) ? req.body.position_ids.map(Number).filter(Boolean) : []
+  );
+  const allPosIds = new Set<string>([
+    ...Object.keys(store.data.position_holders),
+    ...Array.from(wanted).map(String),
+  ]);
+  for (const posIdStr of allPosIds) {
+    const posNum = Number(posIdStr);
+    const cur = new Set<number>(store.data.position_holders[posIdStr] || []);
+    if (wanted.has(posNum)) cur.add(personId);
+    else cur.delete(personId);
+    store.data.position_holders[posIdStr] = Array.from(cur);
+  }
+  store.audit(me, 'person_positions', 'person', personId, `تحديث مناصب الفرد #${personId}`);
+  store.save();
+  res.json({ ok: true });
+});
+
 app.get('/api/lookups/:kind', (req, res) => {
   store.require(getAuth(req).currentUser, 'view');
   const kind = parseLookupKind(req.params.kind);
@@ -902,8 +1616,34 @@ app.put('/api/lookups/:kind/:item_id', (req, res) => {
   if (req.body?.rank !== undefined) item.rank = String(req.body.rank || '').trim();
   if (req.body?.branch_id !== undefined) item.branch_id = req.body.branch_id ? Number(req.body.branch_id) : null;
   if (req.body?.department_id !== undefined) item.department_id = req.body.department_id ? Number(req.body.department_id) : null;
+  if (req.body?.pool !== undefined) item.pool = String(req.body.pool || '').trim();
+  if (req.body?.crew_category !== undefined) item.crew_category = String(req.body.crew_category || 'other');
   store.audit(me, 'lookup_update', kind, item.id, `تعديل عنصر قائمة (${kind}): ${item.name}`);
   store.save();
+  res.json({ ok: true });
+});
+
+app.post('/api/lookups/:kind/:item_id/move', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'manage_lists');
+  const kind = parseLookupKind(req.params.kind);
+  const itemId = Number(req.params.item_id);
+  const direction = Number(req.body?.direction || 1) < 0 ? -1 : 1;
+  const list = store.data.lookups
+    .filter((l) => l.kind === kind)
+    .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name, 'ar'));
+  const idx = list.findIndex((l) => l.id === itemId);
+  if (idx < 0) throw new AppError('العنصر غير موجود.', 404);
+  const swapIdx = idx + direction;
+  if (swapIdx >= 0 && swapIdx < list.length) {
+    list.forEach((it, i) => {
+      it.sort_order = i + 1;
+    });
+    const tmp = list[idx].sort_order;
+    list[idx].sort_order = list[swapIdx].sort_order;
+    list[swapIdx].sort_order = tmp;
+    store.audit(me, 'lookup_move', kind, itemId, `إعادة ترتيب ${list[idx].name}`);
+    store.save();
+  }
   res.json({ ok: true });
 });
 
@@ -998,21 +1738,86 @@ app.put('/api/users/:uid', (req, res) => {
     validatePassword(String(req.body.new_password));
     u.password_hash = hashPassword(String(req.body.new_password));
   }
-  if (req.body?.is_commander) store.data.commander_user_id = u.id;
+  if (req.body?.is_commander === true) store.data.commander_user_id = u.id;
+  else if (req.body?.is_commander === false && store.data.commander_user_id === u.id) store.data.commander_user_id = null;
 
   store.audit(me, 'user_update', 'user', u.id, `تحديث حساب المستخدم: ${u.username}`);
   store.save();
   res.json({ ok: true });
 });
 
-app.get('/api/audit', (req, res) => {
-  store.require(getAuth(req).currentUser, 'view_audit');
-  const q = normalizeArabic(String(req.query.text || ''));
-  const limit = Math.min(1000, Math.max(1, Number(req.query.limit || 200)));
-  const rows = store.data.audit
+function filterAudit(qRaw: string, dateFrom: string, dateTo: string, limit: number) {
+  const q = normalizeArabic(qRaw);
+  return store.data.audit
+    .filter((a) => !dateFrom || a.timestamp.slice(0, 10) >= dateFrom)
+    .filter((a) => !dateTo || a.timestamp.slice(0, 10) <= dateTo)
     .filter((a) => !q || normalizeArabic(`${a.username} ${a.action} ${a.entity} ${a.details}`).includes(q))
     .slice(0, limit);
+}
+
+app.get('/api/audit', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view_audit');
+  const limit = Math.min(1000, Math.max(1, Number(req.query.limit || 200)));
+  const rows = filterAudit(
+    String(req.query.text || ''),
+    String(req.query.date_from || ''),
+    String(req.query.date_to || ''),
+    limit
+  );
   res.json({ rows });
+});
+
+app.get('/api/audit/export-excel', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view_audit');
+  const limit = Math.min(5000, Math.max(1, Number(req.query.limit || 1000)));
+  const rows = filterAudit(
+    String(req.query.text || ''),
+    String(req.query.date_from || ''),
+    String(req.query.date_to || ''),
+    limit
+  ).map((a) => ({
+    'الوقت': a.timestamp,
+    'المستخدم': a.username,
+    'الإجراء': a.action,
+    'الكيان': a.entity,
+    'التفاصيل': a.details,
+  }));
+  const buf = excelFromRows(rows, 'سجل العمليات');
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="audit_${todayIso()}.xlsx"`);
+  res.send(buf);
+});
+
+app.get('/api/backup/info', (req, res) => {
+  store.require(getAuth(req).currentUser, 'backup');
+  const activeSessions = Array.from(sessions.values()).map((s) => {
+    const u = store.data.users.find((x) => x.id === s.userId);
+    return {
+      username: u?.username || '',
+      machine: 'web',
+      started_at: '',
+      last_seen: nowIso(),
+    };
+  });
+  res.json({
+    storage: { mode: 'web-json', data_dir: DATA_DIR },
+    backup_status: { last_backup: store.data.audit.find((a) => a.action === 'backup')?.timestamp || null },
+    paths: {
+      database: STORE_PATH,
+      attachments: ATTACH_DIR,
+      backups: path.join(DATA_DIR, 'backups'),
+      exports: path.join(DATA_DIR, 'exports'),
+      logs: path.join(DATA_DIR, 'logs'),
+    },
+    active_sessions: activeSessions,
+    web_sessions_count: sessions.size,
+  });
+});
+
+app.post('/api/backup/inspect', uploadMem.single('file'), (req, res) => {
+  store.require(getAuth(req).currentUser, 'restore');
+  if (!req.file) throw new AppError('لم يتم اختيار ملف النسخة الاحتياطية.');
+  res.json(store.inspectBackupZip(req.file.buffer));
 });
 
 app.post('/api/backup/quick', (req, res) => {

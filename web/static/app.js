@@ -626,6 +626,108 @@
     };
   }
 
+  const REC_COLUMNS = [
+    { key: "fav", label: "⭐", locked: false },
+    { key: "type", label: "النوع", locked: false },
+    { key: "number", label: "الرقم", locked: true },
+    { key: "title", label: "العنوان", locked: false },
+    { key: "date", label: "التاريخ", locked: false },
+    { key: "party", label: "الجهة", locked: false },
+    { key: "status", label: "الحالة", locked: false },
+    { key: "attachments", label: "المرفقات / الربط", locked: false },
+    { key: "actions", label: "إجراءات", locked: true },
+  ];
+
+  function getRecColPrefs(kind) {
+    const uname = state.boot?.user?.username || "anon";
+    const storageKey = `cs_cols_${uname}_${kind}`;
+    const defOrder = REC_COLUMNS.map((c) => c.key);
+    try {
+      const raw = JSON.parse(localStorage.getItem(storageKey) || "null");
+      if (raw && Array.isArray(raw.order)) {
+        const valid = raw.order.filter((k) => defOrder.includes(k));
+        defOrder.forEach((k) => { if (!valid.includes(k)) valid.push(k); });
+        const hidden = new Set((raw.hidden || []).filter((k) => {
+          const def = REC_COLUMNS.find((c) => c.key === k);
+          return def && !def.locked;
+        }));
+        return { order: valid, hidden };
+      }
+    } catch (_) {}
+    return { order: defOrder, hidden: new Set() };
+  }
+
+  function saveRecColPrefs(kind, order, hiddenSet) {
+    const uname = state.boot?.user?.username || "anon";
+    const storageKey = `cs_cols_${uname}_${kind}`;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ order, hidden: Array.from(hiddenSet) }));
+    } catch (_) {}
+  }
+
+  function openColumnsModal(kind, onDone) {
+    const prefs = getRecColPrefs(kind);
+    let order = [...prefs.order];
+    const hidden = new Set(prefs.hidden);
+
+    const draw = () => {
+      const colMap = Object.fromEntries(REC_COLUMNS.map((c) => [c.key, c]));
+      openModal("تخصيص أعمدة الجدول (يُحفظ لحسابك)", `
+        <div class="form-stack">
+          <div class="muted" style="font-size:12px">اختر الأعمدة الظاهرة ورتّبها بالأسهم.</div>
+          ${order.map((k, idx) => {
+            const c = colMap[k];
+            const isVis = !hidden.has(k);
+            return `
+              <div class="att-item">
+                <label class="check-field">
+                  <input type="checkbox" class="col-vis-chk" data-key="${k}" ${isVis ? "checked" : ""} ${c.locked ? "disabled" : ""} />
+                  <strong>${esc(c.label)}</strong> ${c.locked ? `<span class="muted" style="font-size:11px">(أساسي)</span>` : ""}
+                </label>
+                <div class="actions-row">
+                  ${idx > 0 ? `<button type="button" class="btn btn-sm btn-ghost col-mv-btn" data-idx="${idx}" data-dir="-1">▲</button>` : ""}
+                  ${idx < order.length - 1 ? `<button type="button" class="btn btn-sm btn-ghost col-mv-btn" data-idx="${idx}" data-dir="1">▼</button>` : ""}
+                </div>
+              </div>
+            `;
+          }).join("")}
+          <div class="actions-row" style="justify-content:space-between;margin-top:8px">
+            <button type="button" id="btn-cols-reset" class="btn btn-ghost btn-sm">استعادة الافتراضي</button>
+            <div class="actions-row">
+              <button type="button" id="btn-cols-cancel" class="btn btn-ghost">إلغاء</button>
+              <button type="button" id="btn-cols-save" class="btn btn-primary">حفظ الترتيب</button>
+            </div>
+          </div>
+        </div>
+      `);
+      $$(".col-vis-chk", modal).forEach((chk) => chk.addEventListener("change", () => {
+        if (chk.checked) hidden.delete(chk.dataset.key);
+        else hidden.add(chk.dataset.key);
+      }));
+      $$(".col-mv-btn", modal).forEach((btn) => btn.addEventListener("click", () => {
+        const i = Number(btn.dataset.idx);
+        const j = i + Number(btn.dataset.dir);
+        if (j >= 0 && j < order.length) {
+          [order[i], order[j]] = [order[j], order[i]];
+          draw();
+        }
+      }));
+      $("#btn-cols-reset", modal).addEventListener("click", () => {
+        order = REC_COLUMNS.map((c) => c.key);
+        hidden.clear();
+        draw();
+      });
+      $("#btn-cols-cancel", modal).addEventListener("click", closeModal);
+      $("#btn-cols-save", modal).addEventListener("click", () => {
+        saveRecColPrefs(kind, order, hidden);
+        toast("تم حفظ تخصيص الأعمدة لحسابك.", "success");
+        closeModal();
+        onDone();
+      });
+    };
+    draw();
+  }
+
   async function renderRecords(root, kind) {
     const label = kind === "signal" ? "الإشارات" : "المكاتبات";
     const f = state.filters[kind];
@@ -635,6 +737,10 @@
       api(`/api/records/${kind}?${params.toString()}`),
       loadRecordLookups(),
     ]);
+
+    const colPrefs = getRecColPrefs(kind);
+    const colMap = Object.fromEntries(REC_COLUMNS.map((c) => [c.key, c]));
+    const visibleCols = colPrefs.order.filter((k) => !colPrefs.hidden.has(k));
 
     const activeAdvCount = [
       f.origin_entity_id, f.branch_id, f.department_id, f.person_id, f.position_id,
@@ -647,6 +753,7 @@
         <h2>${label} <span class="badge badge-neutral">${data.total}</span></h2>
         <div class="actions-row">
           ${can("create") ? `<button id="btn-add-rec" class="btn btn-primary">+ إضافة ${kind === "signal" ? "إشارة" : "مكاتبة"}</button>` : ""}
+          <button id="btn-rec-cols" class="btn btn-ghost btn-sm" title="تخصيص وترتيب أعمدة الجدول">⚙️ الأعمدة</button>
           ${can("export") ? `<a class="btn btn-secondary" href="${authedUrl(`/api/records/${kind}/export-excel?${params.toString()}`)}">📊 تصدير Excel</a>` : ""}
         </div>
       </div>
@@ -764,57 +871,30 @@
         <table>
           <thead>
             <tr>
-              <th>⭐</th>
-              <th>النوع</th>
-              <th>الرقم</th>
-              <th>العنوان</th>
-              <th>التاريخ</th>
-              <th>الجهة</th>
-              <th>الحالة</th>
-              <th>المرفقات / الربط</th>
-              <th>إجراءات</th>
+              ${visibleCols.map((k) => `<th>${esc(colMap[k].label)}</th>`).join("")}
             </tr>
           </thead>
           <tbody>
-            ${data.rows.length ? data.rows.map((r) => `
-              <tr>
-                <td>
-                  <button class="btn btn-ghost btn-sm fav-btn" data-id="${r.id}" title="تمييز كمهمة">${r.favorites.length ? "⭐" : "☆"}</button>
-                </td>
-                <td>
-                  <span class="badge ${r.type === "وارد" ? "badge-info" : "badge-neutral"}">${esc(r.type)}</span>
-                  ${r.is_copy ? `<span class="badge badge-neutral" title="صورة">صورة</span>` : ""}
-                </td>
-                <td><strong>${esc(r.number)}</strong></td>
-                <td>
-                  <div>${esc(r.title)}</div>
-                  ${r.wf?.responsible_with_replies ? `<div class="muted" style="font-size:11px">${esc(r.wf.responsible_with_replies)}</div>` : ""}
-                </td>
-                <td>${esc(r.correspondence_date || "—")}</td>
-                <td>${esc(r.party || "—")}</td>
-                <td>
-                  <span class="badge ${r.status === "مغلق" ? "badge-success" : "badge-warning"}">${esc(r.status)}</span>
-                  ${r.seen_by_co ? `<span class="badge badge-info" title="شاهدها القائد">👁</span>` : ""}
-                </td>
-                <td>
-                  ${r.attachments.length ? `<span class="badge badge-neutral">📎 ${r.attachments.length}</span>` : ""}
-                  ${r.related_count ? `<span class="badge badge-info" title="سجلات مرتبطة">🔗 ${r.related_count}</span>` : ""}
-                  ${!r.attachments.length && !r.related_count ? "—" : ""}
-                </td>
-                <td>
-                  <div class="actions-row">
-                    <button class="btn btn-sm btn-secondary view-rec-btn" data-id="${r.id}">تفاصيل</button>
-                    ${can("edit") ? `<button class="btn btn-sm btn-ghost edit-rec-btn" data-id="${r.id}">تعديل</button>` : ""}
-                    ${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-rec-btn" data-id="${r.id}">حذف</button>` : ""}
-                  </div>
-                </td>
-              </tr>
-            `).join("") : `<tr><td colspan="9" class="empty-cell">لا توجد سجلات مطابقة.</td></tr>`}
+            ${data.rows.length ? data.rows.map((r) => {
+              const cells = {
+                fav: `<button class="btn btn-ghost btn-sm fav-btn" data-id="${r.id}" title="تمييز كمهمة">${r.favorites.length ? "⭐" : "☆"}</button>`,
+                type: `<span class="badge ${r.type === "وارد" ? "badge-info" : "badge-neutral"}">${esc(r.type)}</span>${r.is_copy ? ` <span class="badge badge-neutral" title="صورة">صورة</span>` : ""}`,
+                number: `<strong>${esc(r.number)}</strong>`,
+                title: `<div>${esc(r.title)}</div>${r.wf?.responsible_with_replies ? `<div class="muted" style="font-size:11px">${esc(r.wf.responsible_with_replies)}</div>` : ""}`,
+                date: esc(r.correspondence_date || "—"),
+                party: esc(r.party || "—"),
+                status: `<span class="badge ${r.status === "مغلق" ? "badge-success" : "badge-warning"}">${esc(r.status)}</span>${r.seen_by_co ? ` <span class="badge badge-info" title="شاهدها القائد">👁</span>` : ""}`,
+                attachments: `${r.attachments.length ? `<span class="badge badge-neutral">📎 ${r.attachments.length}</span> ` : ""}${r.related_count ? `<span class="badge badge-info" title="سجلات مرتبطة">🔗 ${r.related_count}</span>` : ""}${!r.attachments.length && !r.related_count ? "—" : ""}`,
+                actions: `<div class="actions-row"><button class="btn btn-sm btn-secondary view-rec-btn" data-id="${r.id}">تفاصيل</button>${can("edit") ? `<button class="btn btn-sm btn-ghost edit-rec-btn" data-id="${r.id}">تعديل</button>` : ""}${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-rec-btn" data-id="${r.id}">حذف</button>` : ""}</div>`,
+              };
+              return `<tr>${visibleCols.map((k) => `<td>${cells[k]}</td>`).join("")}</tr>`;
+            }).join("") : `<tr><td colspan="${visibleCols.length}" class="empty-cell">لا توجد سجلات مطابقة.</td></tr>`}
           </tbody>
         </table>
       </div>
     `;
 
+    $("#btn-rec-cols", root).addEventListener("click", () => openColumnsModal(kind, () => renderRecords(root, kind)));
     $("#btn-toggle-adv", root).addEventListener("click", () => {
       f.showAdvanced = !f.showAdvanced;
       $("#adv-filters-panel", root).classList.toggle("hidden", !f.showAdvanced);

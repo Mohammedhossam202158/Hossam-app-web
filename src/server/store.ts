@@ -250,6 +250,11 @@ export interface StoreData {
   voyages: VoyageItem[];
   audit: AuditEntry[];
   favorites: FavoriteMark[];
+  related_links: Array<{ kind: RecordKind; a: number; b: number }>;
+  fixed_targets: Record<string, number[]>;
+  visit_links: Array<{ id: number; visit_id: number; kind: RecordKind; record_id: number; role: string }>;
+  voyage_links: Array<{ id: number; voyage_id: number; kind: RecordKind; record_id: number }>;
+  position_holders: Record<string, number[]>;
 }
 
 export const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -304,6 +309,11 @@ function createEmptyStore(): StoreData {
     voyages: [],
     audit: [],
     favorites: [],
+    related_links: [],
+    fixed_targets: { branch: [], person: [], position: [] },
+    visit_links: [],
+    voyage_links: [],
+    position_holders: {},
   };
 }
 
@@ -324,6 +334,11 @@ class DataStore {
         return {
           ...base,
           ...parsed,
+          related_links: parsed.related_links || [],
+          fixed_targets: parsed.fixed_targets || { branch: [], person: [], position: [] },
+          visit_links: parsed.visit_links || [],
+          voyage_links: parsed.voyage_links || [],
+          position_holders: parsed.position_holders || {},
           seq: Math.max(parsed.seq || 10, 10),
         };
       } catch {
@@ -983,7 +998,15 @@ class DataStore {
       fs.writeFileSync(dest, entry.getData());
     }
 
-    this.data = parsed;
+    this.data = {
+      ...createEmptyStore(),
+      ...parsed,
+      related_links: parsed.related_links || [],
+      fixed_targets: parsed.fixed_targets || { branch: [], person: [], position: [] },
+      visit_links: parsed.visit_links || [],
+      voyage_links: parsed.voyage_links || [],
+      position_holders: parsed.position_holders || {},
+    };
     this.audit(user, 'restore', 'system', null, 'استعادة نسخة احتياطية كاملة (ZIP)');
     this.save();
     return {
@@ -991,6 +1014,43 @@ class DataStore {
       records: this.data.records.length,
       visits: this.data.visits.length,
       voyages: this.data.voyages.length,
+    };
+  }
+
+  inspectBackupZip(zipBuffer: Buffer): Record<string, unknown> {
+    let zip: AdmZip;
+    try {
+      zip = new AdmZip(zipBuffer);
+    } catch {
+      throw new AppError('ملف النسخة الاحتياطية غير صالح (ليس أرشيف ZIP سليم).');
+    }
+    const storeEntry = zip.getEntry('store.json');
+    if (!storeEntry) {
+      throw new AppError('ملف النسخة الاحتياطية غير صالح (لا يحتوي على store.json).');
+    }
+    let parsed: StoreData;
+    try {
+      parsed = JSON.parse(storeEntry.getData().toString('utf-8')) as StoreData;
+    } catch {
+      throw new AppError('تعذّر قراءة بيانات النسخة الاحتياطية.');
+    }
+    if (!Array.isArray(parsed.users) || !Array.isArray(parsed.records)) {
+      throw new AppError('بنية ملف النسخة الاحتياطية غير صحيحة.');
+    }
+    const attFiles = zip.getEntries().filter((e) => !e.isDirectory && e.entryName.startsWith('attachments/'));
+    return {
+      format: 1,
+      app: 'CorrespondenceSystem',
+      schema_version: 29,
+      includes_files: attFiles.length > 0,
+      files_count: attFiles.length,
+      records: {
+        correspondence: parsed.records.filter((r) => r.kind === 'correspondence' && !r.is_deleted).length,
+        signals: parsed.records.filter((r) => r.kind === 'signal' && !r.is_deleted).length,
+        attachments_links: (parsed.attachments || []).length,
+        users: parsed.users.length,
+        audit_log: (parsed.audit || []).length,
+      },
     };
   }
 }
