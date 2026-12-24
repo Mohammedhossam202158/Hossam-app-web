@@ -2618,6 +2618,36 @@
   // ---------------------------------------------------------------- 3. Follow-up Center (Desktop PendingPage Parity)
   const fuState = { seg: "all", showFilters: false, text: "", kind: "" };
 
+  function renderViewAsBannerHtml(va) {
+    if (!va) return "";
+    const pos = Array.isArray(va.positions) ? va.positions : [];
+    return `
+      <div class="card" style="background:#eff6ff;border:1px solid #93c5fd;margin-bottom:12px;padding:10px 14px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px">
+            <span class="badge badge-info">👤 عرض حساب شخص (قراءة فقط)</span>
+            <strong>${esc(va.full_name || va.username || "")}</strong>
+            ${va.username ? `<span class="muted">(${esc(va.username)})</span>` : ""}
+            ${va.role_label || va.role ? `<span class="badge badge-neutral">${esc(va.role_label || va.role)}</span>` : ""}
+            <span class="muted">| الشخص: <strong>${esc(va.person || "غير مرتبط")}</strong></span>
+            <span class="muted">| الفرع: <strong>${esc(va.branch || "غير مرتبط")}</strong></span>
+            ${pos.length ? `<span class="muted">| الأعمال الإضافية: ${pos.map((p) => `<span class="badge badge-neutral">${esc(p)}</span>`).join(" ")}</span>` : `<span class="muted">| الأعمال الإضافية: لا يوجد</span>`}
+          </div>
+          <button type="button" class="btn btn-sm btn-secondary btn-exit-view-as">✕ إنهاء العرض</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function wireExitViewAs(root) {
+    $$(".btn-exit-view-as", root).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api("/api/scope/view-as", { method: "POST", body: { user_id: null } });
+        await bootstrap();
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+  }
+
   async function renderFollowup(root) {
     const [data, distRes, visitsRes, voyagesRes] = await Promise.all([
       api("/api/followup"),
@@ -2625,6 +2655,8 @@
       api("/api/visits").catch(() => ({ rows: [] })),
       api("/api/voyages").catch(() => ({ rows: [] })),
     ]);
+    const viewAs = data.view_as || state.boot?.view_as || null;
+    const isViewAs = Boolean(viewAs);
     const rawPending = data.pending || [];
     const done = data.done || [];
     const distRows = distRes.rows || [];
@@ -2670,7 +2702,7 @@
       const pid = p.presentation_id || p.pid;
       const respFlag = isResp(p);
       return `
-        <tr>
+        <tr class="fu-rec-row" data-kind="${k}" data-rec-id="${rid || ""}" title="اضغط مرتين لفتح المرفق">
           <td><span class="badge ${k === "signal" ? "badge-info" : "badge-neutral"}">${k === "signal" ? "إشارة" : "مكاتبة"}</span></td>
           <td><strong>${esc(p.number || "")}</strong></td>
           <td>${esc(p.title || "")}</td>
@@ -2680,8 +2712,8 @@
           <td>
             <div class="actions-row" style="flex-wrap:wrap">
               ${rid ? `<button class="btn btn-sm btn-secondary fu-open-rec" data-kind="${k}" data-id="${rid}">📎 تفاصيل</button>` : ""}
-              ${rid && can("create") ? `<button class="btn btn-sm btn-ghost fu-reply-rec" data-kind="${k}" data-id="${rid}" data-num="${esc(p.number || "")}">↩ رد</button>` : ""}
-              ${pid && (respFlag ? can("complete_response") : can("complete_workflow")) ? `<button class="btn btn-sm btn-success complete-pres-btn" data-id="${pid}">${respFlag ? "✔ تم الرد" : "✔ تم العرض"}</button>` : ""}
+              ${rid && !isViewAs && can("create") ? `<button class="btn btn-sm btn-ghost fu-reply-rec" data-kind="${k}" data-id="${rid}" data-num="${esc(p.number || "")}">↩ رد</button>` : ""}
+              ${pid && !isViewAs && (respFlag ? can("complete_response") : can("complete_workflow")) ? `<button class="btn btn-sm btn-success complete-pres-btn" data-id="${pid}">${respFlag ? "✔ تم الرد" : "✔ تم العرض"}</button>` : ""}
             </div>
           </td>
         </tr>
@@ -2704,33 +2736,33 @@
         </div>
       `;
     }
-    if (seg === "all" || seg === "dist") {
-      if (seg === "dist" || distFiltered.length) {
-        bodyHtml += `
-          <div class="card">
-            <div class="page-header" style="margin-bottom:8px">
-              <h3 style="margin:0">📬 التوزيعات الإلكترونية بانتظار التأكيد (${distFiltered.length})</h3>
-              <button type="button" id="btn-fu-go-dist" class="btn btn-secondary btn-sm">📬 فتح في التوزيعات الإلكترونية</button>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>المستلم</th><th>إجراء</th></tr></thead>
-                <tbody>
-                  ${distFiltered.length ? distFiltered.map((r) => `
-                    <tr>
-                      <td>${r.kind === "signal" ? "إشارة" : "مكاتبة"}</td>
-                      <td><strong>${esc(r.number)}</strong></td>
-                      <td>${esc(r.title)}</td>
-                      <td>${esc(r.target_name || "—")}</td>
-                      <td><button class="btn btn-sm btn-secondary fu-open-rec" data-kind="${esc(r.kind)}" data-id="${r.record_id}">تفاصيل</button></td>
-                    </tr>
-                  `).join("") : `<tr><td colspan="5" class="empty-cell">لا توجد توزيعات معلّقة.</td></tr>`}
-                </tbody>
-              </table>
-            </div>
+    if (seg === "dist") {
+      bodyHtml = `<div id="fu-embedded-dist"></div>`;
+    } else if (seg === "all" && distFiltered.length) {
+      bodyHtml += `
+        <div class="card">
+          <div class="page-header" style="margin-bottom:8px">
+            <h3 style="margin:0">📬 التوزيعات الإلكترونية بانتظار التأكيد (${distFiltered.length})</h3>
+            <button type="button" id="btn-fu-go-dist" class="btn btn-secondary btn-sm">📬 فتح في التوزيعات الإلكترونية</button>
           </div>
-        `;
-      }
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>المستلم</th><th>إجراء</th></tr></thead>
+              <tbody>
+                ${distFiltered.map((r) => `
+                  <tr class="fu-rec-row" data-kind="${esc(r.kind)}" data-rec-id="${r.record_id}" title="اضغط مرتين لفتح المرفق">
+                    <td>${r.kind === "signal" ? "إشارة" : "مكاتبة"}</td>
+                    <td><strong>${esc(r.number)}</strong></td>
+                    <td>${esc(r.title)}</td>
+                    <td>${esc(r.target_name || "—")}</td>
+                    <td><button class="btn btn-sm btn-secondary fu-open-rec" data-kind="${esc(r.kind)}" data-id="${r.record_id}">تفاصيل</button></td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
     }
     if (seg === "all" || seg === "visits") {
       if (seg === "visits" || visitsFiltered.length) {
@@ -2794,7 +2826,7 @@
                   const k = d.kind === "signal" ? "signal" : "correspondence";
                   const rid = d.record_id || d.id;
                   return `
-                    <tr>
+                    <tr class="fu-rec-row" data-kind="${k}" data-rec-id="${rid || ""}" title="اضغط مرتين لفتح المرفق">
                       <td>${k === "signal" ? "إشارة" : "مكاتبة"}</td>
                       <td><strong>${esc(d.number || "")}</strong></td>
                       <td>${esc(d.title || "")}</td>
@@ -2810,7 +2842,12 @@
       `;
     }
 
+    const expParams = new URLSearchParams({ tab: seg });
+    if (fuState.kind) expParams.set("kind", fuState.kind);
+    if (fuState.text) expParams.set("text", fuState.text);
+
     root.innerHTML = `
+      ${renderViewAsBannerHtml(viewAs)}
       <div class="dash-header">
         <div>
           <h2 style="margin:0">مركز المتابعة <span class="badge badge-warning">${totalAll} معلّق</span></h2>
@@ -2819,8 +2856,13 @@
         <div class="actions-row" style="flex-wrap:wrap">
           <button type="button" id="btn-fu-filters" class="btn btn-secondary btn-sm">🔎 فلاتر</button>
           <button type="button" id="btn-fu-refresh" class="btn btn-secondary btn-sm">تحديث</button>
-          <button type="button" id="btn-fu-report-opts" class="btn btn-success btn-sm">🖨 تقرير المتابعة</button>
-          <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-word")}">📝 Word</a>
+          ${can("export") ? (isViewAs
+            ? `<button type="button" class="btn btn-secondary btn-sm" disabled title="تصدير مركز المتابعة معطّل أثناء وضع عرض حساب شخص">📊 تصدير Excel</button>`
+            : `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/followup/export-excel?${expParams.toString()}`)}">📊 تصدير Excel</a>`) : ""}
+          <button type="button" id="btn-fu-report-opts" class="btn btn-success btn-sm" ${isViewAs ? `disabled title="تقرير المتابعة معطّل أثناء وضع عرض حساب شخص"` : ""}>🖨 تقرير المتابعة</button>
+          ${isViewAs
+            ? `<button type="button" class="btn btn-secondary btn-sm" disabled title="معطّل أثناء وضع عرض حساب شخص">📝 Word</button>`
+            : `<a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-word")}">📝 Word</a>`}
         </div>
       </div>
 
@@ -2846,6 +2888,16 @@
       ${bodyHtml}
     `;
 
+    wireExitViewAs(root);
+    if (seg === "dist") {
+      const host = $("#fu-embedded-dist", root);
+      if (host) await renderDistribution(host, { embedded: true, initialStatus: "pending" });
+    }
+    $$(".fu-rec-row", root).forEach((tr) => tr.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button, a, input, select, label")) return;
+      const rid = Number(tr.dataset.recId || 0);
+      if (rid) openRecordAttachments(tr.dataset.kind || "correspondence", rid);
+    }));
     $$(".fu-seg-btn", root).forEach((b) => b.addEventListener("click", () => {
       fuState.seg = b.dataset.seg;
       renderFollowup(root);
@@ -2867,7 +2919,7 @@
       renderFollowup(root);
     });
     $("#btn-fu-go-dist", root)?.addEventListener("click", () => { distFilter.status = "pending"; loadView("distribution"); });
-    $("#btn-fu-report-opts", root).addEventListener("click", openFollowReportDialog);
+    $("#btn-fu-report-opts", root)?.addEventListener("click", () => { if (!isViewAs) openFollowReportDialog(); });
     $$(".fu-open-rec", root).forEach((b) => b.addEventListener("click", () => openRecordDetails(b.dataset.kind, Number(b.dataset.id), () => renderFollowup(root))));
     $$(".fu-reply-rec", root).forEach((b) => b.addEventListener("click", () => openCreateReplyModal(b.dataset.kind, Number(b.dataset.id), b.dataset.num, () => renderFollowup(root))));
     $$(".fu-open-visit", root).forEach((b) => b.addEventListener("click", () => openVisitDetails(Number(b.dataset.id), () => renderFollowup(root))));
@@ -2977,7 +3029,12 @@
     });
   }
 
-  async function renderDistribution(root) {
+  async function renderDistribution(root, opts = {}) {
+    const embedded = Boolean(opts.embedded);
+    if (embedded && opts.initialStatus && !opts._inited) {
+      distFilter.status = opts.initialStatus;
+      opts = { ...opts, _inited: true };
+    }
     const p = new URLSearchParams();
     p.set("status", distFilter.status || "all");
     if (distFilter.kind) p.set("kind", distFilter.kind);
@@ -2993,6 +3050,8 @@
       api(`/api/distribution?${p.toString()}`),
       distFilter.status && distFilter.status !== "all" ? api(`/api/distribution?${pAll.toString()}`) : Promise.resolve(null),
     ]);
+    const viewAs = data.view_as || state.boot?.view_as || null;
+    const isViewAs = Boolean(viewAs);
     const rows = data.rows || [];
     const allRows = allData ? (allData.rows || []) : rows;
     const totalCnt = allRows.length;
@@ -3019,15 +3078,20 @@
     if (!distFilter.viewMode) distFilter.viewMode = "cards";
 
     root.innerHTML = `
+      ${!embedded ? renderViewAsBannerHtml(viewAs) : ""}
       <div class="page-header">
-        <h2>التوزيع الإلكتروني <span class="badge badge-info">${rows.length}</span></h2>
+        ${embedded
+          ? `<h3 style="margin:0">📬 التوزيعات الإلكترونية <span class="badge badge-info">${rows.length}</span></h3>`
+          : `<h2>التوزيع الإلكتروني <span class="badge badge-info">${rows.length}</span></h2>`}
         <div class="actions-row" style="flex-wrap:wrap">
           <div class="seen-bar" role="group" aria-label="طريقة العرض">
             <button type="button" class="seen-seg dist-mode-btn ${distFilter.viewMode === "cards" ? "active" : ""}" data-mode="cards">🗂 بطاقات مجمّعة</button>
             <button type="button" class="seen-seg dist-mode-btn ${distFilter.viewMode === "table" ? "active" : ""}" data-mode="table">📋 جدول</button>
           </div>
-          ${can("manage_lists") ? `<button id="btn-fixed-targets" class="btn btn-secondary btn-sm">⚙️ التوزيعات الثابتة</button>` : ""}
-          ${can("export") ? `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/distribution/export-excel?status=${encodeURIComponent(distFilter.status)}`)}">📊 تصدير Excel</a>` : ""}
+          ${!embedded && can("manage_lists") ? `<button id="btn-fixed-targets" class="btn btn-secondary btn-sm">⚙️ التوزيعات الثابتة</button>` : ""}
+          ${can("export") ? (isViewAs
+            ? `<button type="button" class="btn btn-secondary btn-sm" disabled title="معطّل أثناء وضع عرض حساب شخص">📊 تصدير Excel</button>`
+            : `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/distribution/export-excel?status=${encodeURIComponent(distFilter.status)}`)}">📊 تصدير Excel</a>`) : ""}
         </div>
       </div>
 
@@ -3139,13 +3203,14 @@
       `}
     `;
 
+    wireExitViewAs(root);
     $$(".dist-mode-btn", root).forEach((b) => b.addEventListener("click", () => {
       distFilter.viewMode = b.dataset.mode;
-      renderDistribution(root);
+      renderDistribution(root, opts);
     }));
     $$(".dist-stat-card", root).forEach((c) => c.addEventListener("click", () => {
       distFilter.status = c.dataset.status || "all";
-      renderDistribution(root);
+      renderDistribution(root, opts);
     }));
     $$(".dist-toggle-group", root).forEach((b) => b.addEventListener("click", () => {
       const body = $(`#dist-grp-${b.dataset.gidx}`, root);
@@ -3163,13 +3228,13 @@
       distFilter.text = String(fd.get("text") || "").trim();
       distFilter.status = String(fd.get("status") || "all");
       distFilter.kind = String(fd.get("kind") || "");
-      renderDistribution(root);
+      renderDistribution(root, opts);
     });
     $("#btn-dist-reset", root).addEventListener("click", () => {
-      Object.assign(distFilter, { status: "all", kind: "", text: "" });
-      renderDistribution(root);
+      Object.assign(distFilter, { status: embedded ? "pending" : "all", kind: "", text: "" });
+      renderDistribution(root, opts);
     });
-    $$(".dist-open-rec", root).forEach((b) => b.addEventListener("click", () => openRecordDetails(b.dataset.kind, Number(b.dataset.rid), () => renderDistribution(root))));
+    $$(".dist-open-rec", root).forEach((b) => b.addEventListener("click", () => openRecordDetails(b.dataset.kind, Number(b.dataset.rid), () => renderDistribution(root, opts))));
     $$(".dist-timeline-btn", root).forEach((b) => b.addEventListener("click", () => openDistributionTimelineModal(b.dataset.kind, Number(b.dataset.rid), b.dataset.tt, Number(b.dataset.tid), b.dataset.label)));
     $$(".confirm-dist-btn", root).forEach((b) => b.addEventListener("click", async () => {
       try {

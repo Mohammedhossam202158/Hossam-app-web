@@ -1221,7 +1221,39 @@ def api_open_attachment_local(kind: str, att_id: int):
 @app.get("/api/followup")
 def api_followup():
     pending, done = reports.follow_up(reports.Filters(scoped=True), honor_view_as=True)
-    return _clean({"pending": pending, "done": done})
+    return _clean({"pending": pending, "done": done, "view_as": viewscope.view_as_info()})
+
+
+@app.get("/api/followup/export-excel")
+def api_followup_export_excel(tab: str = "all", kind: str = "", text: str = ""):
+    security.require("export")
+    if viewscope.view_as_info() is not None:
+        raise HTTPException(status_code=403, detail="تصدير مركز المتابعة معطّل أثناء وضع عرض حساب شخص.")
+    if tab == "dist":
+        path = distribution.export_follow_up("pending")
+        return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    f = reports.Filters(kind=kind or "", text=text or "", scoped=True)
+    pending, done = reports.follow_up(f, honor_view_as=False)
+    if tab == "done":
+        path = reports.export_done_items(done)
+        return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    if tab == "response":
+        items = [p for p in pending if p.get("purpose") == "response"]
+        title = "الردود المعلّقة"
+    elif tab == "late_reply":
+        items = [p for p in pending if p.get("purpose") == "response" and (p.get("overdue") or p.get("state") == "overdue")]
+        title = "ردود متأخرة"
+    elif tab == "present":
+        items = [p for p in pending if p.get("purpose") == "present"]
+        title = "مهام العرض"
+    elif tab == "unassigned":
+        items = [p for p in pending if not p.get("presentation_id") and not p.get("pid")]
+        title = "مهام لم تُسند"
+    else:
+        items = pending
+        title = "مركز المتابعة"
+    path = reports.export_items(items, title=title)
+    return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @app.post("/api/presentations/{pid}/complete")
@@ -1254,6 +1286,8 @@ def api_set_presentation_deadline(pid: int, payload: dict[str, Any]):
 
 @app.get("/api/followup/report-html", response_class=HTMLResponse)
 def api_followup_report_html(types: str = "", party: str = "", date_from: str | None = None, date_to: str | None = None):
+    if viewscope.view_as_info() is not None:
+        raise HTTPException(status_code=403, detail="تقرير المتابعة معطّل أثناء وضع عرض حساب شخص.")
     sel = [t.strip() for t in types.split(",") if t.strip()] if types else None
     data = follow_report.collect(sel, _parse_date(date_from), _parse_date(date_to), party)
     html = follow_report.build_html(data["grouped"], data["meta"], word=False)
@@ -1262,6 +1296,8 @@ def api_followup_report_html(types: str = "", party: str = "", date_from: str | 
 
 @app.get("/api/followup/report-word")
 def api_followup_report_word(types: str = "", party: str = "", date_from: str | None = None, date_to: str | None = None):
+    if viewscope.view_as_info() is not None:
+        raise HTTPException(status_code=403, detail="تقرير المتابعة معطّل أثناء وضع عرض حساب شخص.")
     sel = [t.strip() for t in types.split(",") if t.strip()] if types else None
     data = follow_report.collect(sel, _parse_date(date_from), _parse_date(date_to), party)
     path = follow_report.export_word(data)

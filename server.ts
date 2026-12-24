@@ -944,7 +944,46 @@ app.post('/api/attachments/:kind/:att_id/open-local', (req, res) => {
 app.get('/api/followup', (req, res) => {
   const aReq = getAuth(req);
   const me = store.require(aReq.currentUser, 'view');
-  res.json(buildFollowupData(me, aReq.viewAs));
+  const vaUser = aReq.viewAs ? store.data.users.find((u) => u.id === aReq.viewAs) : null;
+  const view_as = vaUser ? store.accountInfo(vaUser) : null;
+  res.json({ ...buildFollowupData(me, aReq.viewAs), view_as });
+});
+
+app.get('/api/followup/export-excel', (req, res) => {
+  const aReq = getAuth(req);
+  const me = store.require(aReq.currentUser, 'export');
+  if (aReq.viewAs) throw new AppError('تصدير مركز المتابعة معطّل أثناء وضع عرض حساب شخص.', 403);
+  const tab = String(req.query.tab || 'all');
+  const fu = buildFollowupData(me, null) as { pending: Record<string, unknown>[]; done: Record<string, unknown>[] };
+  let rows: Record<string, unknown>[] = [];
+  if (tab === 'done') {
+    rows = (fu.done || []).map((d) => ({
+      'النوع': d.kind === 'signal' ? 'إشارة' : 'مكاتبة',
+      'الرقم': d.number || '',
+      'العنوان': d.title || '',
+      'التفاصيل': d.target || d.task_label || 'مكتمل',
+    }));
+  } else {
+    const list = (fu.pending || []).filter((p) => {
+      if (tab === 'response') return p.purpose === 'response';
+      if (tab === 'late_reply') return p.purpose === 'response' && Boolean(p.overdue);
+      if (tab === 'present') return p.purpose !== 'response';
+      if (tab === 'unassigned') return !p.presentation_id && !p.pid;
+      return true;
+    });
+    rows = list.map((p) => ({
+      'النوع': p.kind === 'signal' ? 'إشارة' : 'مكاتبة',
+      'الرقم': p.number || '',
+      'العنوان': p.title || '',
+      'المهمة / المستهدف': p.target || p.task_label || '',
+      'الموعد': p.deadline || '',
+      'الحالة': p.state_label || (p.overdue ? 'متأخر' : 'قيد المتابعة'),
+    }));
+  }
+  const buf = excelFromRows(rows, 'مركز المتابعة');
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="followup_${tab}_${todayIso()}.xlsx"`);
+  res.send(buf);
 });
 
 app.post('/api/presentations/:pid/complete', (req, res) => {
@@ -1010,12 +1049,14 @@ app.put('/api/presentations/:pid/deadline', (req, res) => {
 app.get('/api/followup/report-html', (req, res) => {
   const aReq = getAuth(req);
   const me = store.require(aReq.currentUser, 'view');
+  if (aReq.viewAs) throw new AppError('تقرير المتابعة معطّل أثناء وضع عرض حساب شخص.', 403);
   res.type('html').send(buildFollowupReportHtml(me, aReq.viewAs, false));
 });
 
 app.get('/api/followup/report-word', (req, res) => {
   const aReq = getAuth(req);
   const me = store.require(aReq.currentUser, 'view');
+  if (aReq.viewAs) throw new AppError('تقرير المتابعة معطّل أثناء وضع عرض حساب شخص.', 403);
   const html = buildFollowupReportHtml(me, aReq.viewAs, true);
   res.setHeader('Content-Type', 'application/msword; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="followup_report_${todayIso()}.doc"`);
@@ -1043,8 +1084,9 @@ app.get('/api/distribution', (req, res) => {
         if (!blob.includes(textFilter)) return null;
       }
       const canConfirm =
+        !aReq.viewAs &&
         !d.confirmed_at &&
-        (me.role === 'admin' || store.userMatchesTarget(me, d.target_type, d.target_id));
+        store.userMatchesTarget(me, d.target_type, d.target_id);
       return {
         id: d.id,
         kind: d.kind,
@@ -1063,7 +1105,9 @@ app.get('/api/distribution', (req, res) => {
     })
     .filter(Boolean);
 
-  res.json({ rows });
+  const vaUser = aReq.viewAs ? store.data.users.find((u) => u.id === aReq.viewAs) : null;
+  const view_as = vaUser ? store.accountInfo(vaUser) : null;
+  res.json({ rows, view_as });
 });
 
 app.post('/api/distribution/confirm', (req, res) => {
