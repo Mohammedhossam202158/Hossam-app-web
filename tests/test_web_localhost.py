@@ -523,6 +523,62 @@ class TestLocalhostWeb(unittest.TestCase):
         self.assertFalse(v_bad.json()["ok"])
         self.assertGreaterEqual(v_bad.json()["issues_count"], 1)
 
+    def test_11_desktop_parity_extras(self) -> None:
+        # 1) جهات متعددة (directed_entity_ids / recipient_entity_ids) + فلترة الجهة الموجه إليها والصادر إليها
+        e1 = self.client.post("/api/lookups/entity", json={"name": "قيادة الأسطول"}).json()["id"]
+        e2 = self.client.post("/api/lookups/entity", json={"name": "إدارة الإمداد"}).json()["id"]
+        dep = self.client.post("/api/lookups/department", json={"name": "قسم الملاحة"}).json()["id"]
+
+        r_in = self.client.post("/api/records/correspondence", json={
+            "type": "وارد",
+            "number": "PAR-101",
+            "title": "مكاتبة متعددة الجهات",
+            "date": "2026-12-20",
+            "origin_entity_id": e1,
+            "directed_entity_ids": [e1, e2],
+            "department_id": dep,
+            "new_links": [{"name": "in.pdf", "link": "https://example.local/in.pdf"}],
+        })
+        self.assertEqual(r_in.status_code, 200, r_in.text)
+        cid_in = r_in.json()["id"]
+        det = self.client.get(f"/api/records/correspondence/{cid_in}").json()
+        self.assertEqual(set(det["entity_ids"]["directed"]), {e1, e2})
+        self.assertEqual(det["department_id"], dep)
+
+        r_out = self.client.post("/api/records/correspondence", json={
+            "type": "صادر",
+            "number": "PAR-102",
+            "title": "صادر لعدة جهات",
+            "date": "2026-12-20",
+            "recipient_entity_ids": [e1, e2],
+            "new_links": [{"name": "out.pdf", "link": "https://example.local/out.pdf"}],
+        })
+        self.assertEqual(r_out.status_code, 200, r_out.text)
+        cid_out = r_out.json()["id"]
+        flt = self.client.get(f"/api/records/correspondence?recipient_entity_id={e2}")
+        self.assertEqual(flt.status_code, 200, flt.text)
+        self.assertTrue(any(row["id"] == cid_out for row in flt.json()["rows"]))
+
+        # 2) استعلام الزيارات والطلعات المرتبطة بسجل
+        vv = self.client.get(f"/api/records/correspondence/{cid_in}/visits-voyages")
+        self.assertEqual(vv.status_code, 200, vv.text)
+        self.assertIn("visits", vv.json())
+        self.assertIn("voyages", vv.json())
+
+        # 3) سجل التعيينات السابقة للعمل الإضافي
+        pos = self.client.post("/api/lookups/position", json={"name": "ضابط مناوب"}).json()["id"]
+        per = self.client.post("/api/lookups/person", json={"name": "ملازم كريم"}).json()["id"]
+        self.assertEqual(self.client.put(f"/api/lookups/position/{pos}/holders", json={"person_ids": [per]}).status_code, 200)
+        hist = self.client.get(f"/api/lookups/position/{pos}/history")
+        self.assertEqual(hist.status_code, 200, hist.text)
+        self.assertGreaterEqual(len(hist.json()["history"]), 1)
+
+        # 4) أخذ نسخة أسبوعية الآن يدوياً
+        wk = self.client.post("/api/backup/weekly-now")
+        self.assertEqual(wk.status_code, 200, wk.text)
+        self.assertTrue(wk.json()["ok"])
+        self.assertTrue(wk.json()["filename"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -165,6 +165,8 @@ export interface RecordItem {
   seen_at: string | null;
   origin_entity_id: number | null;
   recipient_entity_id: number | null;
+  directed_entity_ids?: number[];
+  recipient_entity_ids?: number[];
   receiving_entity_id: number | null;
   intended_entity_id: number | null;
   department_id: number | null;
@@ -749,7 +751,16 @@ class DataStore {
 
     const originEntityId = payload.origin_entity_id ? Number(payload.origin_entity_id) : null;
     const recipientEntityId = payload.recipient_entity_id ? Number(payload.recipient_entity_id) : null;
-    const partyEntityId = ctype === 'وارد' ? originEntityId : recipientEntityId;
+    const directedEntityIds = Array.isArray(payload.directed_entity_ids)
+      ? payload.directed_entity_ids.map(Number).filter(Boolean)
+      : undefined;
+    const recipientEntityIds = Array.isArray(payload.recipient_entity_ids)
+      ? payload.recipient_entity_ids.map(Number).filter(Boolean)
+      : undefined;
+    const effRecipientId = recipientEntityId || (recipientEntityIds && recipientEntityIds[0]) || null;
+    const deptId = payload.department_id ? Number(payload.department_id) : null;
+    const deptName = this.getLookupName('department', deptId) || '';
+    const partyEntityId = ctype === 'وارد' ? originEntityId : effRecipientId;
     const party = this.getLookupName('entity', partyEntityId) || String(payload.party || '').trim();
 
     const now = nowIso();
@@ -763,11 +774,15 @@ class DataStore {
       rec.received_at = payload.received_at ? String(payload.received_at).slice(0, 10) : null;
       rec.received_time = payload.received_time ? String(payload.received_time).slice(0, 5) : null;
       rec.party = party;
+      rec.department_id = deptId;
+      rec.department = deptName;
       rec.status = String(payload.status || rec.status || 'قيد المتابعة');
       rec.notes = String(payload.notes || '').trim();
       rec.is_copy = Boolean(payload.is_copy);
       rec.origin_entity_id = originEntityId;
-      rec.recipient_entity_id = recipientEntityId;
+      rec.recipient_entity_id = effRecipientId;
+      if (directedEntityIds !== undefined) rec.directed_entity_ids = directedEntityIds;
+      if (recipientEntityIds !== undefined) rec.recipient_entity_ids = recipientEntityIds;
       rec.response_required = Boolean(payload.response_required);
       rec.response_immediate = Boolean(payload.response_immediate);
       rec.response_deadline = payload.response_deadline ? String(payload.response_deadline) : null;
@@ -790,17 +805,19 @@ class DataStore {
         received_at: payload.received_at ? String(payload.received_at).slice(0, 10) : null,
         received_time: payload.received_time ? String(payload.received_time).slice(0, 5) : null,
         party,
-        department: '',
+        department: deptName,
         status: String(payload.status || 'قيد المتابعة'),
         notes: String(payload.notes || '').trim(),
         is_copy: Boolean(payload.is_copy),
         seen_by_co: false,
         seen_at: null,
         origin_entity_id: originEntityId,
-        recipient_entity_id: recipientEntityId,
+        recipient_entity_id: effRecipientId,
+        directed_entity_ids: directedEntityIds || [],
+        recipient_entity_ids: recipientEntityIds || (effRecipientId ? [effRecipientId] : []),
         receiving_entity_id: payload.receiving_entity_id ? Number(payload.receiving_entity_id) : null,
         intended_entity_id: payload.intended_entity_id ? Number(payload.intended_entity_id) : null,
-        department_id: null,
+        department_id: deptId,
         response_required: Boolean(payload.response_required),
         response_immediate: Boolean(payload.response_immediate),
         response_deadline: payload.response_deadline ? String(payload.response_deadline) : null,

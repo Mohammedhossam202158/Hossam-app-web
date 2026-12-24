@@ -4,7 +4,8 @@
   function defaultRecFilters() {
     return {
       text: "", ctype: "", status: "", seen: "", overdue: false, favorites_only: false,
-      origin_entity_id: "", branch_id: "", department_id: "", person_id: "", position_id: "",
+      origin_entity_id: "", recipient_entity_id: "", intended_entity_id: "",
+      branch_id: "", department_id: "", person_id: "", position_id: "",
       is_copy: "", response_status: "", presentation_state: "", has_attachments: "", has_links: "",
       date_from: "", date_to: "", sort: "date_desc", showAdvanced: false,
     };
@@ -178,8 +179,24 @@
       const pname = typeof p === "string" ? p : (p?.name || "");
       if (pname) pills.push(`<span class="account-pill" title="عمل إضافي">🏷 ${esc(pname)}</span>`);
     });
+    if (!personLbl && !branchLbl) {
+      pills.push(`<button type="button" id="btn-account-link-warn" class="account-warn-pill" title="هذا الحساب غير مربوط بشخص أو فرع">⚠ ارتباط الحساب يحتاج مراجعة</button>`);
+    }
     const strip = $("#account-strip");
-    if (strip) strip.innerHTML = pills.join("");
+    if (strip) {
+      strip.innerHTML = pills.join("");
+      const warnBtn = $("#btn-account-link-warn", strip);
+      if (warnBtn) {
+        warnBtn.addEventListener("click", () => {
+          if (can("manage_users")) {
+            loadView("admin");
+            toast("اربط الحساب بشخص أو فرع من جدول المستخدمين.", "info");
+          } else {
+            toast("هذا الحساب غير مربوط بشخص أو فرع — راجع مدير النظام.", "error");
+          }
+        });
+      }
+    }
 
     // ViewAsBanner
     const vab = $("#view-as-banner");
@@ -222,6 +239,111 @@
     } else {
       vaWrap.classList.add("hidden");
     }
+  }
+
+  // Font settings (localStorage, matching Desktop font preferences)
+  function applySavedFont() {
+    try {
+      const fSize = localStorage.getItem("cs_font_size");
+      const fFam = localStorage.getItem("cs_font_family");
+      if (fSize) document.documentElement.style.setProperty("--app-font-size", `${Number(fSize)}px`);
+      if (fFam) document.documentElement.style.setProperty("--app-font-family", fFam);
+    } catch (_) {}
+  }
+  applySavedFont();
+
+  const fontBtn = $("#btn-font-settings");
+  if (fontBtn) {
+    fontBtn.addEventListener("click", () => {
+      let curSize = "14";
+      let curFam = '"Cairo", "Segoe UI", Tahoma, Arial, sans-serif';
+      try {
+        curSize = localStorage.getItem("cs_font_size") || "14";
+        curFam = localStorage.getItem("cs_font_family") || curFam;
+      } catch (_) {}
+      openModal("إعدادات الخط وحجم العرض", `
+        <form id="font-settings-form" class="form-stack">
+          <label class="field">
+            <span>حجم الخط (بكسل): <strong id="font-size-val">${esc(curSize)}</strong>px</span>
+            <input type="range" name="font_size" id="font-size-range" min="11" max="20" step="1" value="${esc(curSize)}" />
+          </label>
+          <label class="field">
+            <span>نوع الخط</span>
+            <select name="font_family">
+              <option value='"Cairo", "Segoe UI", Tahoma, Arial, sans-serif' ${curFam.includes("Cairo") ? "selected" : ""}>Cairo / الافتراضي</option>
+              <option value='Tahoma, Arial, sans-serif' ${curFam.startsWith("Tahoma") ? "selected" : ""}>Tahoma (كلاسيكي)</option>
+              <option value='"Segoe UI", Arial, sans-serif' ${curFam.startsWith('"Segoe UI"') ? "selected" : ""}>Segoe UI</option>
+              <option value='Arial, sans-serif' ${curFam.startsWith("Arial") ? "selected" : ""}>Arial</option>
+            </select>
+          </label>
+          <div class="actions-row" style="justify-content:space-between">
+            <button type="button" id="btn-font-reset" class="btn btn-ghost btn-sm">استعادة الافتراضي</button>
+            <div class="actions-row">
+              <button type="button" id="btn-font-cancel" class="btn btn-ghost">إلغاء</button>
+              <button type="submit" class="btn btn-primary">حفظ وتطبيق الخط</button>
+            </div>
+          </div>
+        </form>
+      `);
+      const rng = $("#font-size-range", modal);
+      rng.addEventListener("input", () => { $("#font-size-val", modal).textContent = rng.value; });
+      $("#btn-font-cancel", modal).addEventListener("click", closeModal);
+      $("#btn-font-reset", modal).addEventListener("click", () => {
+        try { localStorage.removeItem("cs_font_size"); localStorage.removeItem("cs_font_family"); } catch (_) {}
+        document.documentElement.style.removeProperty("--app-font-size");
+        document.documentElement.style.removeProperty("--app-font-family");
+        toast("تمت استعادة الخط الافتراضي.", "success");
+        closeModal();
+      });
+      $("#font-settings-form", modal).addEventListener("submit", (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const sz = String(fd.get("font_size") || "14");
+        const fam = String(fd.get("font_family") || '"Cairo", "Segoe UI", Tahoma, Arial, sans-serif');
+        try { localStorage.setItem("cs_font_size", sz); localStorage.setItem("cs_font_family", fam); } catch (_) {}
+        applySavedFont();
+        toast("تم حفظ وتطبيق الخط.", "success");
+        closeModal();
+      });
+    });
+  }
+
+  // First-run backup restore (allowed only when no users exist)
+  const frRestoreInput = $("#firstrun-restore-input");
+  if (frRestoreInput) {
+    frRestoreInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        let bakPass = "";
+        const inspectWith = async (pwd) => {
+          const fd = new FormData();
+          fd.append("file", file);
+          if (pwd) fd.append("password", pwd);
+          return api("/api/backup/inspect", { method: "POST", body: fd });
+        };
+        let info = await inspectWith("");
+        if (info.requires_password) {
+          bakPass = window.prompt("هذه النسخة الاحتياطية مشفّرة (AES-256). أدخل كلمة مرور فك التشفير:") || "";
+          if (!bakPass) { e.target.value = ""; return; }
+          info = await inspectWith(bakPass);
+        }
+        const recs = info.records || {};
+        const ok = await confirmAction(
+          `استعادة نسخة احتياطية (${file.name})؟\nمكاتبات: ${recs.correspondence ?? 0} • إشارات: ${recs.signals ?? 0} • مستخدمون: ${recs.users ?? 0}.\nبعد الاستعادة سجّل الدخول بحسابك القديم.`
+        );
+        if (!ok) { e.target.value = ""; return; }
+        const fd = new FormData();
+        fd.append("file", file);
+        if (bakPass) fd.append("password", bakPass);
+        await api("/api/backup/restore", { method: "POST", body: fd });
+        toast("تمت استعادة النسخة الاحتياطية بنجاح. سجّل الدخول بحسابك القديم.", "success");
+        await bootstrap();
+      } catch (ex) {
+        toast(ex.message, "error");
+        e.target.value = "";
+      }
+    });
   }
 
   function applyNavPermissions() {
@@ -597,6 +719,8 @@
     if (f.overdue) params.set("overdue", "true");
     if (f.favorites_only) params.set("favorites_only", "true");
     if (f.origin_entity_id) params.set("origin_entity_id", f.origin_entity_id);
+    if (f.recipient_entity_id) params.set("recipient_entity_id", f.recipient_entity_id);
+    if (f.intended_entity_id) params.set("intended_entity_id", f.intended_entity_id);
     if (f.branch_id) params.set("branch_id", f.branch_id);
     if (f.department_id) params.set("department_id", f.department_id);
     if (f.person_id) params.set("person_id", f.person_id);
@@ -744,17 +868,54 @@
     const colPrefs = getRecColPrefs(kind);
     const colMap = Object.fromEntries(REC_COLUMNS.map((c) => [c.key, c]));
     const visibleCols = colPrefs.order.filter((k) => !colPrefs.hidden.has(k));
+    const canSeen = can("mark_seen") || state.boot.is_commander;
+    const canCompWf = can("complete_workflow");
+    const canCompResp = can("complete_response");
 
     const activeAdvCount = [
-      f.origin_entity_id, f.branch_id, f.department_id, f.person_id, f.position_id,
+      f.origin_entity_id, f.recipient_entity_id, f.intended_entity_id,
+      f.branch_id, f.department_id, f.person_id, f.position_id,
       f.is_copy, f.response_status, f.presentation_state, f.has_attachments, f.has_links,
       f.date_from, f.date_to,
     ].filter(Boolean).length;
 
+    const entName = (id) => lks.entities.find((x) => String(x.id) === String(id))?.name || `#${id}`;
+    const brName = (id) => lks.branches.find((x) => String(x.id) === String(id))?.name || `#${id}`;
+    const depName = (id) => lks.departments.find((x) => String(x.id) === String(id))?.name || `#${id}`;
+    const perName = (id) => lks.persons.find((x) => String(x.id) === String(id))?.name || `#${id}`;
+    const posName = (id) => lks.positions.find((x) => String(x.id) === String(id))?.name || `#${id}`;
+
+    const chips = [];
+    if (f.text) chips.push({ key: "text", label: `بحث: ${f.text}` });
+    if (f.ctype) chips.push({ key: "ctype", label: `النوع: ${f.ctype}` });
+    if (f.status) chips.push({ key: "status", label: `الحالة: ${f.status}` });
+    if (f.seen) chips.push({ key: "seen", label: f.seen === "seen" ? "شاهدها القائد" : "لم يُشاهد" });
+    if (f.overdue) chips.push({ key: "overdue", label: "متأخرة فقط", bool: true });
+    if (f.favorites_only) chips.push({ key: "favorites_only", label: "⭐ المهمة فقط", bool: true });
+    if (f.date_from) chips.push({ key: "date_from", label: `من: ${f.date_from}` });
+    if (f.date_to) chips.push({ key: "date_to", label: `إلى: ${f.date_to}` });
+    if (f.origin_entity_id) chips.push({ key: "origin_entity_id", label: `مرسِلة: ${entName(f.origin_entity_id)}` });
+    if (f.recipient_entity_id) chips.push({ key: "recipient_entity_id", label: `صادر إليها: ${entName(f.recipient_entity_id)}` });
+    if (f.intended_entity_id) chips.push({ key: "intended_entity_id", label: `وارد إليها: ${entName(f.intended_entity_id)}` });
+    if (f.branch_id) chips.push({ key: "branch_id", label: `الفرع: ${brName(f.branch_id)}` });
+    if (f.department_id) chips.push({ key: "department_id", label: `القسم: ${depName(f.department_id)}` });
+    if (f.person_id) chips.push({ key: "person_id", label: `الشخص: ${perName(f.person_id)}` });
+    if (f.position_id) chips.push({ key: "position_id", label: `عمل إضافي: ${posName(f.position_id)}` });
+    if (f.is_copy) chips.push({ key: "is_copy", label: f.is_copy === "true" ? "صورة فقط" : "أصل فقط" });
+    if (f.response_status) chips.push({ key: "response_status", label: `الرد: ${f.response_status}` });
+    if (f.presentation_state) chips.push({ key: "presentation_state", label: `العرض: ${f.presentation_state}` });
+    if (f.has_attachments) chips.push({ key: "has_attachments", label: f.has_attachments === "true" ? "بها مرفقات" : "بدون مرفقات" });
+    if (f.has_links) chips.push({ key: "has_links", label: f.has_links === "true" ? "مرتبطة" : "غير مرتبطة" });
+
     root.innerHTML = `
       <div class="page-header">
         <h2>${label} <span class="badge badge-neutral">${data.total}</span></h2>
-        <div class="actions-row">
+        <div class="actions-row" style="flex-wrap:wrap">
+          <div class="seen-bar" role="group" aria-label="تصفية الاطلاع">
+            <button type="button" class="seen-seg ${!f.seen ? "active" : ""}" data-seen="">الكل</button>
+            <button type="button" class="seen-seg ${f.seen === "unseen" ? "active" : ""}" data-seen="unseen">جديد (لم يُشاهد)</button>
+            <button type="button" class="seen-seg ${f.seen === "seen" ? "active" : ""}" data-seen="seen">👁 شاهدها القائد</button>
+          </div>
           ${can("create") ? `<button id="btn-add-rec" class="btn btn-primary">+ إضافة ${kind === "signal" ? "إشارة" : "مكاتبة"}</button>` : ""}
           <button id="btn-rec-cols" class="btn btn-ghost btn-sm" title="تخصيص وترتيب أعمدة الجدول">⚙️ الأعمدة</button>
           ${can("export") ? `<a class="btn btn-secondary" href="${authedUrl(`/api/records/${kind}/export-excel?${params.toString()}`)}">📊 تصدير Excel</a>` : ""}
@@ -772,11 +933,6 @@
           <select name="status">
             <option value="">كل الحالات</option>
             ${(state.boot.statuses || []).map((s) => `<option value="${esc(s)}" ${f.status === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
-          </select>
-          <select name="seen">
-            <option value="">الاطلاع (الكل)</option>
-            <option value="unseen" ${f.seen === "unseen" ? "selected" : ""}>جديد (لم يُشاهد)</option>
-            <option value="seen" ${f.seen === "seen" ? "selected" : ""}>شاهدها القائد</option>
           </select>
           <select name="sort" title="ترتيب النتائج">
             <option value="date_desc" ${f.sort === "date_desc" ? "selected" : ""}>الأحدث تاريخاً</option>
@@ -797,10 +953,22 @@
         <div id="adv-filters-panel" class="adv-filters ${f.showAdvanced ? "" : "hidden"}">
           <label class="field"><span>من تاريخ</span><input type="date" name="date_from" value="${esc(f.date_from)}" /></label>
           <label class="field"><span>إلى تاريخ</span><input type="date" name="date_to" value="${esc(f.date_to)}" /></label>
-          <label class="field"><span>الجهة</span>
+          <label class="field"><span>الجهة المرسِلة (وارد)</span>
             <select name="origin_entity_id">
               <option value="">الكل</option>
               ${lks.entities.map((e) => `<option value="${e.id}" ${String(f.origin_entity_id) === String(e.id) ? "selected" : ""}>${esc(e.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field"><span>الجهة الوارد إليها</span>
+            <select name="intended_entity_id">
+              <option value="">الكل</option>
+              ${lks.entities.map((e) => `<option value="${e.id}" ${String(f.intended_entity_id) === String(e.id) ? "selected" : ""}>${esc(e.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field"><span>الجهة الصادر إليها</span>
+            <select name="recipient_entity_id">
+              <option value="">الكل</option>
+              ${lks.entities.map((e) => `<option value="${e.id}" ${String(f.recipient_entity_id) === String(e.id) ? "selected" : ""}>${esc(e.name)}</option>`).join("")}
             </select>
           </label>
           <label class="field"><span>الفرع</span>
@@ -870,15 +1038,35 @@
         </div>
       </form>
 
+      ${chips.length ? `
+        <div class="filter-chips">
+          ${chips.map((c) => `<span class="filter-chip">${esc(c.label)} <button type="button" class="rm-chip-btn" data-key="${c.key}" data-bool="${c.bool ? "1" : ""}" title="إزالة">✕</button></span>`).join("")}
+          <button type="button" id="btn-clear-all-chips" class="btn btn-ghost btn-sm">مسح الكل</button>
+        </div>
+      ` : ""}
+
+      ${canSeen ? `
+        <div id="rec-bulk-bar" class="bulk-bar hidden">
+          <span>تم تحديد <strong id="rec-bulk-count">0</strong> سجل</span>
+          <div class="actions-row">
+            <button type="button" id="btn-bulk-mark-seen" class="btn btn-primary btn-sm">👁 تعليم المحدد (شاهدها القائد)</button>
+            <button type="button" id="btn-bulk-clear" class="btn btn-ghost btn-sm">إلغاء التحديد</button>
+          </div>
+        </div>
+      ` : ""}
+
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
+              ${canSeen ? `<th style="width:32px"><input type="checkbox" id="rec-select-all" title="تحديد الكل" /></th>` : ""}
               ${visibleCols.map((k) => `<th>${esc(colMap[k].label)}</th>`).join("")}
             </tr>
           </thead>
           <tbody>
             ${data.rows.length ? data.rows.map((r) => {
+              const openPres = (r.wf?.tasks || []).find((t) => t.status !== "completed" && t.id);
+              const openResp = (r.wf?.resp_tasks || []).find((t) => t.status !== "completed" && t.id);
               const cells = {
                 fav: `<button class="btn btn-ghost btn-sm fav-btn" data-id="${r.id}" title="تمييز كمهمة">${r.favorites.length ? "⭐" : "☆"}</button>`,
                 type: `<span class="badge ${r.type === "وارد" ? "badge-info" : "badge-neutral"}">${esc(r.type)}</span>${r.is_copy ? ` <span class="badge badge-neutral" title="صورة">صورة</span>` : ""}`,
@@ -888,14 +1076,89 @@
                 party: esc(r.party || "—"),
                 status: `<span class="badge ${r.status === "مغلق" ? "badge-success" : "badge-warning"}">${esc(r.status)}</span>${r.seen_by_co ? ` <span class="badge badge-info" title="شاهدها القائد">👁</span>` : ""}`,
                 attachments: `${r.attachments.length ? `<span class="badge badge-neutral">📎 ${r.attachments.length}</span> ` : ""}${r.related_count ? `<span class="badge badge-info" title="سجلات مرتبطة">🔗 ${r.related_count}</span>` : ""}${!r.attachments.length && !r.related_count ? "—" : ""}`,
-                actions: `<div class="actions-row"><button class="btn btn-sm btn-secondary view-rec-btn" data-id="${r.id}">تفاصيل</button>${can("edit") ? `<button class="btn btn-sm btn-ghost edit-rec-btn" data-id="${r.id}">تعديل</button>` : ""}${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-rec-btn" data-id="${r.id}">حذف</button>` : ""}</div>`,
+                actions: `<div class="actions-row" style="flex-wrap:wrap">
+                  <button class="btn btn-sm btn-secondary view-rec-btn" data-id="${r.id}">تفاصيل</button>
+                  ${openPres && canCompWf ? `<button class="btn btn-sm btn-success quick-done-btn" data-pid="${openPres.id}" title="إتمام العرض المعلّق">📋 تم العرض</button>` : ""}
+                  ${openResp && canCompResp ? `<button class="btn btn-sm btn-primary quick-done-btn" data-pid="${openResp.id}" title="إتمام الرد المعلّق">↩ تم الرد</button>` : ""}
+                  ${can("edit") ? `<button class="btn btn-sm btn-ghost edit-rec-btn" data-id="${r.id}">تعديل</button>` : ""}
+                  ${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-rec-btn" data-id="${r.id}">حذف</button>` : ""}
+                </div>`,
               };
-              return `<tr>${visibleCols.map((k) => `<td>${cells[k]}</td>`).join("")}</tr>`;
-            }).join("") : `<tr><td colspan="${visibleCols.length}" class="empty-cell">لا توجد سجلات مطابقة.</td></tr>`}
+              return `<tr>${canSeen ? `<td><input type="checkbox" class="rec-row-chk" value="${r.id}" /></td>` : ""}${visibleCols.map((k) => `<td>${cells[k]}</td>`).join("")}</tr>`;
+            }).join("") : `<tr><td colspan="${visibleCols.length + (canSeen ? 1 : 0)}" class="empty-cell">
+              <div style="margin-bottom:8px">لا توجد سجلات مطابقة.</div>
+              <div class="actions-row" style="justify-content:center;flex-wrap:wrap">
+                ${f.seen ? `<button type="button" id="btn-empty-seen-all" class="btn btn-sm btn-secondary">عرض الكل (الاطلاع)</button>` : ""}
+                ${chips.length ? `<button type="button" id="btn-empty-clear-filters" class="btn btn-sm btn-primary">مسح الفلاتر</button>` : ""}
+                ${state.boot.view_mode === "mine" ? `<button type="button" id="btn-empty-scope-all" class="btn btn-sm btn-secondary">عرض جميع البيانات</button>` : ""}
+              </div>
+            </td></tr>`}
           </tbody>
         </table>
       </div>
     `;
+
+    $$(".seen-seg", root).forEach((btn) => btn.addEventListener("click", () => {
+      f.seen = btn.dataset.seen || "";
+      renderRecords(root, kind);
+    }));
+    $$(".rm-chip-btn", root).forEach((btn) => btn.addEventListener("click", () => {
+      f[btn.dataset.key] = btn.dataset.bool ? false : "";
+      renderRecords(root, kind);
+    }));
+    $("#btn-clear-all-chips", root)?.addEventListener("click", () => {
+      const keepAdv = f.showAdvanced;
+      Object.assign(f, defaultRecFilters(), { showAdvanced: keepAdv });
+      renderRecords(root, kind);
+    });
+    $("#btn-empty-seen-all", root)?.addEventListener("click", () => { f.seen = ""; renderRecords(root, kind); });
+    $("#btn-empty-clear-filters", root)?.addEventListener("click", () => {
+      Object.assign(f, defaultRecFilters());
+      renderRecords(root, kind);
+    });
+    $("#btn-empty-scope-all", root)?.addEventListener("click", async () => {
+      await api("/api/scope/mode", { method: "POST", body: { mode: "all" } });
+      await bootstrap();
+    });
+
+    if (canSeen) {
+      const bulkBar = $("#rec-bulk-bar", root);
+      const bulkCount = $("#rec-bulk-count", root);
+      const selAll = $("#rec-select-all", root);
+      const syncBulk = () => {
+        const ids = $$(".rec-row-chk:checked", root).map((c) => Number(c.value));
+        if (bulkCount) bulkCount.textContent = String(ids.length);
+        if (bulkBar) bulkBar.classList.toggle("hidden", ids.length === 0);
+        return ids;
+      };
+      selAll?.addEventListener("change", () => {
+        $$(".rec-row-chk", root).forEach((c) => { c.checked = selAll.checked; });
+        syncBulk();
+      });
+      $$(".rec-row-chk", root).forEach((c) => c.addEventListener("change", syncBulk));
+      $("#btn-bulk-clear", root)?.addEventListener("click", () => {
+        if (selAll) selAll.checked = false;
+        $$(".rec-row-chk", root).forEach((c) => { c.checked = false; });
+        syncBulk();
+      });
+      $("#btn-bulk-mark-seen", root)?.addEventListener("click", async () => {
+        const ids = syncBulk();
+        if (!ids.length) return;
+        try {
+          await api(`/api/records/${kind}/mark-seen`, { method: "POST", body: { ids } });
+          toast(`تم تعليم ${ids.length} سجل كـ شاهدها القائد.`, "success");
+          renderRecords(root, kind);
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }
+
+    $$(".quick-done-btn", root).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/presentations/${b.dataset.pid}/complete`, { method: "POST", body: { no_outgoing_note: "تم الإنجاز" } });
+        toast("تم تسجيل الإتمام بنجاح.", "success");
+        renderRecords(root, kind);
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
 
     $("#btn-rec-cols", root).addEventListener("click", () => openColumnsModal(kind, () => renderRecords(root, kind)));
     $("#btn-toggle-adv", root).addEventListener("click", () => {
@@ -910,13 +1173,14 @@
       f.text = String(fd.get("text") || "").trim();
       f.ctype = String(fd.get("ctype") || "");
       f.status = String(fd.get("status") || "");
-      f.seen = String(fd.get("seen") || "");
       f.sort = String(fd.get("sort") || "date_desc");
       f.overdue = fd.get("overdue") === "on";
       f.favorites_only = fd.get("favorites_only") === "on";
       f.date_from = String(fd.get("date_from") || "");
       f.date_to = String(fd.get("date_to") || "");
       f.origin_entity_id = String(fd.get("origin_entity_id") || "");
+      f.recipient_entity_id = String(fd.get("recipient_entity_id") || "");
+      f.intended_entity_id = String(fd.get("intended_entity_id") || "");
       f.branch_id = String(fd.get("branch_id") || "");
       f.department_id = String(fd.get("department_id") || "");
       f.person_id = String(fd.get("person_id") || "");
@@ -1032,10 +1296,15 @@
   }
 
   async function openRecordDetails(kind, cid, onRefresh) {
-    const [r, lks] = await Promise.all([
+    const [r, lks, vv, allVisits, allVoyages] = await Promise.all([
       api(`/api/records/${kind}/${cid}`),
       loadRecordLookups(),
+      api(`/api/records/${kind}/${cid}/visits-voyages`).catch(() => ({ visits: [], voyages: [] })),
+      api("/api/visits").catch(() => ({ rows: [] })),
+      api("/api/voyages").catch(() => ({ rows: [] })),
     ]);
+    const linkedVisits = vv.visits || [];
+    const linkedVoyages = vv.voyages || [];
     const canSeen = can("mark_seen") || state.boot.is_commander;
     const canEdit = can("edit");
     const canCompleteWf = can("complete_workflow");
@@ -1168,6 +1437,56 @@
                 <button type="button" id="btn-rel-search" class="btn btn-sm btn-secondary">بحث للربط</button>
               </div>
               <div id="rel-search-results" class="form-stack"></div>
+            ` : ""}
+          </div>
+        </div>
+
+        <div class="detail-section">
+          <h4>🏢 الزيارات المرتبطة (${linkedVisits.length})</h4>
+          <div class="form-stack">
+            ${linkedVisits.length ? linkedVisits.map((v) => `
+              <div class="att-item">
+                <button type="button" class="btn btn-ghost btn-sm rec-open-visit" data-id="${v.id}">
+                  🏢 <strong>${esc(v.company || v.company_name || `#${v.id}`)}</strong> ${v.subject ? `— ${esc(v.subject)}` : ""} <span class="muted" style="font-size:11px">(${esc(v.start_date || "")})</span>
+                </button>
+                ${canEdit ? `<button type="button" class="btn btn-sm btn-danger-outline rec-unlink-visit" data-id="${v.id}" data-role="${esc((v.roles && v.roles[0]) || "related")}">فك الربط</button>` : ""}
+              </div>
+            `).join("") : `<div class="muted" style="font-size:12px">لا توجد زيارات مرتبطة.</div>`}
+            ${canEdit && (allVisits.rows || []).length ? `
+              <div class="actions-row" style="margin-top:6px;flex-wrap:wrap">
+                <select id="rec-link-visit-id" class="select-sm" style="flex:1;min-width:180px">
+                  <option value="">— اختر زيارة لربطها —</option>
+                  ${(allVisits.rows || []).map((v) => `<option value="${v.id}">${esc(v.company || v.company_name || `#${v.id}`)} — ${esc(v.subject || "")} (${esc(v.start_date || "")})</option>`).join("")}
+                </select>
+                <select id="rec-link-visit-role" class="select-sm">
+                  <option value="related">سجل مرتبط</option>
+                  <option value="success_report">تقرير نجاح الزيارة</option>
+                </select>
+                <button type="button" id="btn-rec-link-visit" class="btn btn-sm btn-secondary">+ ربط بزيارة</button>
+              </div>
+            ` : ""}
+          </div>
+        </div>
+
+        <div class="detail-section">
+          <h4>⚓ طلعات الإبحار المرتبطة (${linkedVoyages.length})</h4>
+          <div class="form-stack">
+            ${linkedVoyages.length ? linkedVoyages.map((v) => `
+              <div class="att-item">
+                <button type="button" class="btn btn-ghost btn-sm rec-open-voyage" data-id="${v.id}">
+                  ⚓ <strong>${esc(v.name || `#${v.id}`)}</strong> ${v.topic ? `— ${esc(v.topic)}` : ""} ${v.is_report ? `<span class="badge badge-success">تقرير نجاح</span>` : ""}
+                </button>
+                ${canEdit ? `<button type="button" class="btn btn-sm btn-danger-outline rec-unlink-voyage" data-id="${v.id}">فك الربط</button>` : ""}
+              </div>
+            `).join("") : `<div class="muted" style="font-size:12px">لا توجد طلعات إبحار مرتبطة.</div>`}
+            ${canEdit && (allVoyages.rows || []).length ? `
+              <div class="actions-row" style="margin-top:6px;flex-wrap:wrap">
+                <select id="rec-link-voyage-id" class="select-sm" style="flex:1;min-width:180px">
+                  <option value="">— اختر طلعة إبحار لربطها —</option>
+                  ${(allVoyages.rows || []).map((v) => `<option value="${v.id}">${esc(v.name)} — ${esc(v.topic || "")} (${esc((v.start_at || "").slice(0, 10))})</option>`).join("")}
+                </select>
+                <button type="button" id="btn-rec-link-voyage" class="btn btn-sm btn-secondary">+ ربط بطلعة</button>
+              </div>
             ` : ""}
           </div>
         </div>
@@ -1381,6 +1700,44 @@
         }));
       });
     }
+
+    // Linked Visits & Voyages actions
+    $$(".rec-open-visit", modal).forEach((b) => b.addEventListener("click", () => openVisitDetails(Number(b.dataset.id), reloadThis)));
+    $$(".rec-unlink-visit", modal).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/visits/${b.dataset.id}/links?kind=${encodeURIComponent(kind)}&record_id=${cid}&role=${encodeURIComponent(b.dataset.role || "related")}`, { method: "DELETE" });
+        toast("تم فك الربط بالزيارة.", "success");
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+    $("#btn-rec-link-visit", modal)?.addEventListener("click", async () => {
+      const vid = Number($("#rec-link-visit-id", modal)?.value || 0);
+      const role = $("#rec-link-visit-role", modal)?.value || "related";
+      if (!vid) return;
+      try {
+        await api(`/api/visits/${vid}/links`, { method: "POST", body: { kind, record_id: cid, role } });
+        toast("تم ربط السجل بالزيارة.", "success");
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+
+    $$(".rec-open-voyage", modal).forEach((b) => b.addEventListener("click", () => openVoyageDetails(Number(b.dataset.id), reloadThis)));
+    $$(".rec-unlink-voyage", modal).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/voyages/${b.dataset.id}/links?kind=${encodeURIComponent(kind)}&record_id=${cid}`, { method: "DELETE" });
+        toast("تم فك الربط بالطلعة.", "success");
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+    $("#btn-rec-link-voyage", modal)?.addEventListener("click", async () => {
+      const vid = Number($("#rec-link-voyage-id", modal)?.value || 0);
+      if (!vid) return;
+      try {
+        await api(`/api/voyages/${vid}/links`, { method: "POST", body: { kind, record_id: cid } });
+        toast("تم ربط السجل بطلعة الإبحار.", "success");
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    });
   }
 
   async function openRecordForm(kind, cid, onSaved) {
@@ -1394,13 +1751,17 @@
     const selBranches = new Set(curTargets.branch || []);
     const selPersons = new Set(curTargets.person || []);
     const selPositions = new Set(curTargets.position || []);
+    const entIds = r.entity_ids || {};
+    const selDirected = new Set(entIds.directed || (r.directed_entity_id ? [r.directed_entity_id] : []));
+    const selRecipients = new Set(entIds.recipient || (r.recipient_entity_id ? [r.recipient_entity_id] : []));
+    const canQuickAdd = can("manage_lists") || can("create");
 
     openModal(cid ? "تعديل سجل" : `إضافة ${kind === "signal" ? "إشارة" : "مكاتبة"} جديدة`, `
       <form id="rec-edit-form" class="form-stack">
         <div class="form-grid">
           <label class="field">
             <span>النوع</span>
-            <select name="type">
+            <select name="type" id="rf-type">
               <option value="وارد" ${r.type === "وارد" ? "selected" : ""}>وارد</option>
               <option value="صادر" ${r.type === "صادر" ? "selected" : ""}>صادر</option>
             </select>
@@ -1425,15 +1786,25 @@
           <input name="title" required value="${esc(r.title || "")}" />
         </label>
         <div class="form-grid">
+          <label class="field" id="rf-origin-wrap">
+            <span>الجهة المرسِلة (للوارد)</span>
+            <div class="input-with-add">
+              <select name="origin_entity_id" id="rf-origin-sel">
+                <option value="">— اختر جهة —</option>
+                ${lks.entities.map((e) => `<option value="${e.id}" ${r.origin_entity_id === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("")}
+              </select>
+              ${canQuickAdd ? `<button type="button" id="btn-qadd-entity" class="btn btn-sm btn-secondary" title="إضافة جهة جديدة">+</button>` : ""}
+            </div>
+          </label>
           <label class="field">
-            <span>الجهة (المرسِلة للوارد / المستلِمة للصادر)</span>
-            <select name="party_entity_id">
-              <option value="">— اختر جهة —</option>
-              ${lks.entities.map((e) => {
-                const selId = r.type === "وارد" ? r.origin_entity_id : r.recipient_entity_id;
-                return `<option value="${e.id}" ${selId === e.id ? "selected" : ""}>${esc(e.name)}</option>`;
-              }).join("")}
-            </select>
+            <span>القسم</span>
+            <div class="input-with-add">
+              <select name="department_id" id="rf-dept-sel">
+                <option value="">— اختياري —</option>
+                ${lks.departments.map((d) => `<option value="${d.id}" ${r.department_id === d.id ? "selected" : ""}>${esc(d.name)}</option>`).join("")}
+              </select>
+              ${canQuickAdd ? `<button type="button" id="btn-qadd-dept" class="btn btn-sm btn-secondary" title="إضافة قسم جديد">+</button>` : ""}
+            </div>
           </label>
           <label class="field">
             <span>تاريخ الاستلام (للوارد)</span>
@@ -1446,6 +1817,25 @@
           <label class="check-field" style="align-self:end;padding-bottom:8px">
             <input type="checkbox" name="is_copy" ${r.is_copy ? "checked" : ""} /> صورة / نسخة
           </label>
+        </div>
+
+        <div class="detail-section" id="rf-directed-wrap" style="${r.type === "وارد" ? "" : "display:none"}">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <h4 style="margin:0">الجهات الوارد إليها (متعدد — للوارد)</h4>
+          </div>
+          <div class="chip-list" id="rf-directed-chips">
+            ${lks.entities.map((e) => `<label class="chip-check"><input type="checkbox" name="directed_entity_ids" value="${e.id}" ${selDirected.has(e.id) ? "checked" : ""} /> ${esc(e.name)}</label>`).join("") || `<span class="muted">لا توجد جهات</span>`}
+          </div>
+        </div>
+
+        <div class="detail-section" id="rf-recipient-wrap" style="${r.type === "صادر" ? "" : "display:none"}">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <h4 style="margin:0">الجهات الصادر إليها (متعدد — للصادر)</h4>
+            ${canQuickAdd ? `<button type="button" id="btn-qadd-entity-2" class="btn btn-sm btn-secondary" title="إضافة جهة جديدة">+ جهة جديدة</button>` : ""}
+          </div>
+          <div class="chip-list" id="rf-recipient-chips">
+            ${lks.entities.map((e) => `<label class="chip-check"><input type="checkbox" name="recipient_entity_ids" value="${e.id}" ${selRecipients.has(e.id) ? "checked" : ""} /> ${esc(e.name)}</label>`).join("") || `<span class="muted">لا توجد جهات</span>`}
+          </div>
         </div>
 
         <div class="detail-section">
@@ -1527,6 +1917,57 @@
       </form>
     `);
 
+    const typeSel = $("#rf-type", modal);
+    const syncTypeBlocks = () => {
+      const isIn = typeSel.value === "وارد";
+      $("#rf-origin-wrap", modal).style.display = isIn ? "" : "none";
+      $("#rf-directed-wrap", modal).style.display = isIn ? "" : "none";
+      $("#rf-recipient-wrap", modal).style.display = isIn ? "none" : "";
+    };
+    syncTypeBlocks();
+    typeSel.addEventListener("change", syncTypeBlocks);
+
+    const quickAddEntity = async () => {
+      const name = (window.prompt("اسم الجهة الجديدة:") || "").trim();
+      if (!name) return;
+      try {
+        const res = await api("/api/lookups/entity", { method: "POST", body: { name } });
+        const newId = res.id;
+        const opt = document.createElement("option");
+        opt.value = String(newId);
+        opt.textContent = name;
+        const sel = $("#rf-origin-sel", modal);
+        sel.appendChild(opt);
+        if (typeSel.value === "وارد") sel.value = String(newId);
+        const mkChip = (fieldName, checked) => {
+          const lbl = document.createElement("label");
+          lbl.className = "chip-check";
+          lbl.innerHTML = `<input type="checkbox" name="${fieldName}" value="${newId}" ${checked ? "checked" : ""} /> ${esc(name)}`;
+          return lbl;
+        };
+        $("#rf-directed-chips", modal).appendChild(mkChip("directed_entity_ids", false));
+        $("#rf-recipient-chips", modal).appendChild(mkChip("recipient_entity_ids", typeSel.value === "صادر"));
+        toast(`تمت إضافة الجهة «${name}».`, "success");
+      } catch (ex) { toast(ex.message, "error"); }
+    };
+    $("#btn-qadd-entity", modal)?.addEventListener("click", quickAddEntity);
+    $("#btn-qadd-entity-2", modal)?.addEventListener("click", quickAddEntity);
+
+    $("#btn-qadd-dept", modal)?.addEventListener("click", async () => {
+      const name = (window.prompt("اسم القسم الجديد:") || "").trim();
+      if (!name) return;
+      try {
+        const res = await api("/api/lookups/department", { method: "POST", body: { name } });
+        const sel = $("#rf-dept-sel", modal);
+        const opt = document.createElement("option");
+        opt.value = String(res.id);
+        opt.textContent = name;
+        sel.appendChild(opt);
+        sel.value = String(res.id);
+        toast(`تمت إضافة القسم «${name}».`, "success");
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+
     $("#btn-cancel-rec", modal).addEventListener("click", closeModal);
     $("#rec-file-upload", modal).addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
@@ -1545,7 +1986,10 @@
       e.preventDefault();
       const fd = new FormData(e.target);
       const ctype = String(fd.get("type") || "وارد");
-      const partyId = fd.get("party_entity_id") ? Number(fd.get("party_entity_id")) : null;
+      const originId = fd.get("origin_entity_id") ? Number(fd.get("origin_entity_id")) : null;
+      const directedIds = fd.getAll("directed_entity_ids").map(Number).filter(Boolean);
+      const recipientIds = fd.getAll("recipient_entity_ids").map(Number).filter(Boolean);
+      const deptId = fd.get("department_id") ? Number(fd.get("department_id")) : null;
       const manualLink = $("#rec-link-input", modal).value.trim();
       const newLinks = [...stagedLinks];
       if (manualLink) newLinks.push({ name: "", link: manualLink, description: "" });
@@ -1564,10 +2008,13 @@
         status: String(fd.get("status") || "قيد المتابعة"),
         notes: String(fd.get("notes") || "").trim(),
         is_copy: fd.get("is_copy") === "on",
+        department_id: deptId,
         received_at: ctype === "وارد" ? (String(fd.get("received_at") || "") || null) : null,
         received_time: ctype === "وارد" ? (String(fd.get("received_time") || "") || null) : null,
-        origin_entity_id: ctype === "وارد" ? partyId : null,
-        recipient_entity_id: ctype === "صادر" ? partyId : null,
+        origin_entity_id: ctype === "وارد" ? originId : null,
+        directed_entity_ids: ctype === "وارد" ? directedIds : [],
+        recipient_entity_id: ctype === "صادر" ? (recipientIds[0] || null) : null,
+        recipient_entity_ids: ctype === "صادر" ? recipientIds : [],
         response_required: fd.get("response_required") === "on",
         response_immediate: fd.get("response_immediate") === "on",
         response_deadline: String(fd.get("response_deadline") || "") || null,
@@ -1779,14 +2226,66 @@
     if (distFilter.kind) p.set("kind", distFilter.kind);
     if (distFilter.text) p.set("text", distFilter.text);
 
-    const data = await api(`/api/distribution?${p.toString()}`);
+    // Also fetch all-status summary counts for clickable stat cards
+    const pAll = new URLSearchParams();
+    pAll.set("status", "all");
+    if (distFilter.kind) pAll.set("kind", distFilter.kind);
+    if (distFilter.text) pAll.set("text", distFilter.text);
+
+    const [data, allData] = await Promise.all([
+      api(`/api/distribution?${p.toString()}`),
+      distFilter.status && distFilter.status !== "all" ? api(`/api/distribution?${pAll.toString()}`) : Promise.resolve(null),
+    ]);
     const rows = data.rows || [];
+    const allRows = allData ? (allData.rows || []) : rows;
+    const totalCnt = allRows.length;
+    const pendingCnt = allRows.filter((x) => !x.confirmed_at).length;
+    const confirmedCnt = allRows.filter((x) => Boolean(x.confirmed_at)).length;
+
+    // Group rows by record (kind:record_id)
+    const groupsMap = new Map();
+    rows.forEach((r) => {
+      const gk = `${r.kind}:${r.record_id}`;
+      if (!groupsMap.has(gk)) {
+        groupsMap.set(gk, {
+          key: gk,
+          kind: r.kind,
+          record_id: r.record_id,
+          number: r.number || "",
+          title: r.title || "",
+          items: [],
+        });
+      }
+      groupsMap.get(gk).items.push(r);
+    });
+    const groups = Array.from(groupsMap.values());
+    if (!distFilter.viewMode) distFilter.viewMode = "cards";
+
     root.innerHTML = `
       <div class="page-header">
         <h2>التوزيع الإلكتروني <span class="badge badge-info">${rows.length}</span></h2>
-        <div class="actions-row">
+        <div class="actions-row" style="flex-wrap:wrap">
+          <div class="seen-bar" role="group" aria-label="طريقة العرض">
+            <button type="button" class="seen-seg dist-mode-btn ${distFilter.viewMode === "cards" ? "active" : ""}" data-mode="cards">🗂 بطاقات مجمّعة</button>
+            <button type="button" class="seen-seg dist-mode-btn ${distFilter.viewMode === "table" ? "active" : ""}" data-mode="table">📋 جدول</button>
+          </div>
           ${can("manage_lists") ? `<button id="btn-fixed-targets" class="btn btn-secondary btn-sm">⚙️ التوزيعات الثابتة</button>` : ""}
           ${can("export") ? `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/distribution/export-excel?status=${encodeURIComponent(distFilter.status)}`)}">📊 تصدير Excel</a>` : ""}
+        </div>
+      </div>
+
+      <div class="kpi-grid" style="margin-bottom:12px">
+        <div class="kpi-card clickable dist-stat-card ${distFilter.status === "all" ? "active" : ""}" data-status="all">
+          <div class="kpi-label">إجمالي التوزيعات</div>
+          <div class="kpi-value">${totalCnt}</div>
+        </div>
+        <div class="kpi-card warning clickable dist-stat-card ${distFilter.status === "pending" ? "active" : ""}" data-status="pending">
+          <div class="kpi-label">بانتظار تأكيد الاطلاع</div>
+          <div class="kpi-value">${pendingCnt}</div>
+        </div>
+        <div class="kpi-card success clickable dist-stat-card ${distFilter.status === "confirmed" ? "active" : ""}" data-status="confirmed">
+          <div class="kpi-label">تم الاطلاع</div>
+          <div class="kpi-value">${confirmedCnt}</div>
         </div>
       </div>
 
@@ -1806,37 +2305,97 @@
         <button type="button" id="btn-dist-reset" class="btn btn-ghost btn-sm">مسح</button>
       </form>
 
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>الجهة المستلمة</th><th>الحالة</th><th>إجراءات</th></tr></thead>
-          <tbody>
-            ${rows.length ? rows.map((r) => `
-              <tr>
-                <td>${esc(r.kind === "signal" ? "إشارة" : "مكاتبة")}</td>
-                <td><strong>${esc(r.number || "")}</strong></td>
-                <td>${esc(r.title || "")}</td>
-                <td>${esc(r.target_name || "—")}</td>
-                <td><span class="badge ${r.confirmed_at ? "badge-success" : "badge-warning"}">${r.confirmed_at ? "تم الاطلاع" : "بانتظار التأكيد"}</span></td>
-                <td>
-                  <div class="actions-row">
-                    <button class="btn btn-sm btn-secondary dist-open-rec" data-kind="${esc(r.kind)}" data-rid="${r.record_id}">تفاصيل</button>
-                    <button class="btn btn-sm btn-ghost dist-timeline-btn"
-                      data-kind="${esc(r.kind)}" data-rid="${r.record_id}"
-                      data-tt="${esc(r.target_type)}" data-tid="${r.target_id}"
-                      data-label="${esc(r.target_name || r.number || "")}">🕒 السجل الزمني</button>
-                    ${!r.confirmed_at && r.can_confirm ? `
-                      <button class="btn btn-sm btn-primary confirm-dist-btn"
+      ${distFilter.viewMode === "cards" ? `
+        ${groups.length ? groups.map((g, gIdx) => {
+          const doneC = g.items.filter((x) => x.confirmed_at).length;
+          const allDone = doneC === g.items.length;
+          return `
+            <div class="dist-group-card">
+              <div class="dist-group-head">
+                <div>
+                  <span class="badge ${g.kind === "signal" ? "badge-info" : "badge-neutral"}">${g.kind === "signal" ? "إشارة" : "مكاتبة"}</span>
+                  <strong style="margin:0 6px">${esc(g.number)}</strong>
+                  <span>${esc(g.title)}</span>
+                </div>
+                <div class="actions-row">
+                  <span class="badge ${allDone ? "badge-success" : "badge-warning"}">${doneC} / ${g.items.length} اطّلعوا</span>
+                  <button type="button" class="btn btn-sm btn-secondary dist-open-rec" data-kind="${esc(g.kind)}" data-rid="${g.record_id}">تفاصيل السجل</button>
+                  <button type="button" class="btn btn-sm btn-ghost dist-toggle-group" data-gidx="${gIdx}">▾ المستلمون (${g.items.length})</button>
+                </div>
+              </div>
+              <div class="dist-group-body" id="dist-grp-${gIdx}">
+                ${g.items.map((r) => `
+                  <div class="att-item">
+                    <div>
+                      <strong>${esc(r.target_name || "—")}</strong>
+                      <span class="badge ${r.confirmed_at ? "badge-success" : "badge-warning"}" style="margin-right:6px">${r.confirmed_at ? "تم الاطلاع" : "بانتظار التأكيد"}</span>
+                      ${r.confirmed_at ? `<span class="muted" style="font-size:11px;margin-right:6px">${esc(r.confirmed_at)}</span>` : ""}
+                    </div>
+                    <div class="actions-row">
+                      <button class="btn btn-sm btn-ghost dist-timeline-btn"
                         data-kind="${esc(r.kind)}" data-rid="${r.record_id}"
-                        data-tt="${esc(r.target_type)}" data-tid="${r.target_id}">✔ تأكيد الاطلاع</button>
-                    ` : ""}
+                        data-tt="${esc(r.target_type)}" data-tid="${r.target_id}"
+                        data-label="${esc(r.target_name || r.number || "")}">🕒 السجل الزمني</button>
+                      ${!r.confirmed_at && r.can_confirm ? `
+                        <button class="btn btn-sm btn-primary confirm-dist-btn"
+                          data-kind="${esc(r.kind)}" data-rid="${r.record_id}"
+                          data-tt="${esc(r.target_type)}" data-tid="${r.target_id}">✔ تأكيد الاطلاع</button>
+                      ` : ""}
+                    </div>
                   </div>
-                </td>
-              </tr>
-            `).join("") : `<tr><td colspan="6" class="empty-cell">لا توجد توزيعات حالياً.</td></tr>`}
-          </tbody>
-        </table>
-      </div>
+                `).join("")}
+              </div>
+            </div>
+          `;
+        }).join("") : `<div class="card"><div class="empty-cell">لا توجد توزيعات حالياً.</div></div>`}
+      ` : `
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>الجهة المستلمة</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+            <tbody>
+              ${rows.length ? rows.map((r) => `
+                <tr>
+                  <td>${esc(r.kind === "signal" ? "إشارة" : "مكاتبة")}</td>
+                  <td><strong>${esc(r.number || "")}</strong></td>
+                  <td>${esc(r.title || "")}</td>
+                  <td>${esc(r.target_name || "—")}</td>
+                  <td><span class="badge ${r.confirmed_at ? "badge-success" : "badge-warning"}">${r.confirmed_at ? "تم الاطلاع" : "بانتظار التأكيد"}</span></td>
+                  <td>
+                    <div class="actions-row">
+                      <button class="btn btn-sm btn-secondary dist-open-rec" data-kind="${esc(r.kind)}" data-rid="${r.record_id}">تفاصيل</button>
+                      <button class="btn btn-sm btn-ghost dist-timeline-btn"
+                        data-kind="${esc(r.kind)}" data-rid="${r.record_id}"
+                        data-tt="${esc(r.target_type)}" data-tid="${r.target_id}"
+                        data-label="${esc(r.target_name || r.number || "")}">🕒 السجل الزمني</button>
+                      ${!r.confirmed_at && r.can_confirm ? `
+                        <button class="btn btn-sm btn-primary confirm-dist-btn"
+                          data-kind="${esc(r.kind)}" data-rid="${r.record_id}"
+                          data-tt="${esc(r.target_type)}" data-tid="${r.target_id}">✔ تأكيد الاطلاع</button>
+                      ` : ""}
+                    </div>
+                  </td>
+                </tr>
+              `).join("") : `<tr><td colspan="6" class="empty-cell">لا توجد توزيعات حالياً.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      `}
     `;
+
+    $$(".dist-mode-btn", root).forEach((b) => b.addEventListener("click", () => {
+      distFilter.viewMode = b.dataset.mode;
+      renderDistribution(root);
+    }));
+    $$(".dist-stat-card", root).forEach((c) => c.addEventListener("click", () => {
+      distFilter.status = c.dataset.status || "all";
+      renderDistribution(root);
+    }));
+    $$(".dist-toggle-group", root).forEach((b) => b.addEventListener("click", () => {
+      const body = $(`#dist-grp-${b.dataset.gidx}`, root);
+      if (!body) return;
+      const hidden = body.classList.toggle("hidden");
+      b.textContent = (hidden ? "▸ " : "▾ ") + b.textContent.slice(2);
+    }));
 
     const ftBtn = $("#btn-fixed-targets", root);
     if (ftBtn) ftBtn.addEventListener("click", openFixedTargetsModal);
@@ -2302,6 +2861,24 @@
     });
   }
 
+  function renderOdometerGauge(title, value, unit, maxRef, color) {
+    const num = Number(value) || 0;
+    const pct = Math.max(0.06, Math.min(1, num / Math.max(1, maxRef)));
+    const arcLen = 157; // semi-circle radius 50: pi*50 ~ 157
+    const dash = (arcLen * pct).toFixed(1);
+    return `
+      <div class="gauge-card">
+        <svg viewBox="0 0 120 70" width="132" height="76" aria-hidden="true">
+          <path d="M 10 60 A 50 50 0 0 1 110 60" fill="none" stroke="#e2e8f0" stroke-width="10" stroke-linecap="round" />
+          <path d="M 10 60 A 50 50 0 0 1 110 60" fill="none" stroke="${color}" stroke-width="10" stroke-linecap="round"
+                stroke-dasharray="${dash} ${arcLen}" />
+        </svg>
+        <div class="gauge-val">${esc(num)} <span style="font-size:12px;font-weight:600;color:var(--muted)">${esc(unit)}</span></div>
+        <div class="gauge-title">${esc(title)}</div>
+      </div>
+    `;
+  }
+
   async function renderVoyages(root) {
     if (voyageState.tab === "stats") {
       await renderVoyageStats(root);
@@ -2321,13 +2898,19 @@
 
     root.innerHTML = `
       <div class="page-header">
-        <h2>طلعات الإبحار <span class="badge badge-neutral">${sum.count ?? rows.length} طلعة • ${sum.hours ?? 0} س • ${sum.miles ?? 0} ميل</span></h2>
+        <h2>طلعات الإبحار <span class="badge badge-neutral">${sum.count ?? rows.length} طلعة</span></h2>
         <div class="actions-row">
           <button id="tab-voy-list" class="btn btn-primary btn-sm">⚓ الطلعات</button>
           <button id="tab-voy-stats" class="btn btn-secondary btn-sm">📊 الإحصاءات</button>
           ${can("create") ? `<button id="btn-add-voyage" class="btn btn-primary btn-sm">+ إضافة طلعة</button>` : ""}
           <button id="btn-crew-report-dlg" class="btn btn-secondary btn-sm">📝 تقارير الطاقم</button>
         </div>
+      </div>
+
+      <div class="gauge-grid">
+        ${renderOdometerGauge("عدد الطلعات", sum.count ?? rows.length, "طلعة", Math.max(20, (sum.count ?? rows.length) * 1.25), "#2563eb")}
+        ${renderOdometerGauge("إجمالي ساعات الإبحار", sum.hours ?? 0, "ساعة", Math.max(100, (sum.hours ?? 0) * 1.25), "#059669")}
+        ${renderOdometerGauge("إجمالي الأميال البحرية", sum.miles ?? 0, "ميل بحري", Math.max(500, (sum.miles ?? 0) * 1.25), "#d97706")}
       </div>
 
       <form id="voy-filter-form" class="filter-bar">
@@ -2453,11 +3036,11 @@
         <button type="submit" class="btn btn-primary btn-sm">تطبيق</button>
       </form>
 
-      <div class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-label">إجمالي الطلعات</div><div class="kpi-value">${esc(sp.count ?? 0)}</div></div>
-        <div class="kpi-card success"><div class="kpi-label">إجمالي ساعات الإبحار</div><div class="kpi-value">${esc(sp.hours ?? 0)} س</div></div>
-        <div class="kpi-card success"><div class="kpi-label">إجمالي الأميال البحرية</div><div class="kpi-value">${esc(sp.miles ?? 0)} ميل</div></div>
-        <div class="kpi-card"><div class="kpi-label">عدد الأفراد في الجدول</div><div class="kpi-value">${personRows.length}</div></div>
+      <div class="gauge-grid">
+        ${renderOdometerGauge("إجمالي الطلعات", sp.count ?? 0, "طلعة", Math.max(20, (sp.count ?? 0) * 1.25), "#2563eb")}
+        ${renderOdometerGauge("إجمالي ساعات الإبحار", sp.hours ?? 0, "ساعة", Math.max(100, (sp.hours ?? 0) * 1.25), "#059669")}
+        ${renderOdometerGauge("إجمالي الأميال البحرية", sp.miles ?? 0, "ميل بحري", Math.max(500, (sp.miles ?? 0) * 1.25), "#d97706")}
+        ${renderOdometerGauge("الأفراد في التقرير", personRows.length, "فرد", Math.max(20, personRows.length * 1.25), "#7c3aed")}
       </div>
 
       ${byCat.length ? `
@@ -2748,11 +3331,14 @@
   }
 
   async function openVoyageForm(vid, onSaved) {
-    const [cats, existing] = await Promise.all([
+    const [cats, crewRes, existing] = await Promise.all([
       api("/api/lookups/voyage_category?active_only=true"),
+      api("/api/lookups/voyage_crew?active_only=true"),
       vid ? api(`/api/voyages/${vid}`) : Promise.resolve(null),
     ]);
     const v = existing || {};
+    const crewRows = crewRes.rows || [];
+    const curMembers = new Set((v.members || []).map((m) => Number(m.person_id || m.id)));
     const fmtDtLocal = (s) => (s ? String(s).replace(" ", "T").slice(0, 16) : "");
     openModal(vid ? "تعديل طلعة إبحار" : "إضافة طلعة إبحار", `
       <form id="voyage-form" class="form-stack">
@@ -2771,6 +3357,19 @@
           <label class="field"><span>الأميال البحرية</span><input name="nautical_miles" type="number" step="0.1" min="0" value="${esc(v.nautical_miles ?? "")}" /></label>
         </div>
         <label class="field"><span>الموضوع</span><input name="topic" required value="${esc(v.topic || "")}" /></label>
+        <div class="detail-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+            <h4 style="margin:0">👥 اختيار الطاقم المشارك من «طاقم السفينة» (${curMembers.size} محدد)</h4>
+            <div class="actions-row">
+              <input type="search" id="voy-crew-filter" placeholder="بحث بالاسم..." style="padding:4px 8px;font-size:12px;width:150px" />
+              <button type="button" id="voy-crew-all" class="btn btn-sm btn-ghost">تحديد الكل</button>
+              <button type="button" id="voy-crew-none" class="btn btn-sm btn-ghost">مسح</button>
+            </div>
+          </div>
+          <div class="chip-list" id="voy-crew-list" style="max-height:170px">
+            ${crewRows.map((p) => `<label class="chip-check voy-crew-item" data-name="${esc((p.label || p.name || "").toLowerCase())}"><input type="checkbox" name="member_ids" value="${p.id}" ${curMembers.has(p.id) ? "checked" : ""} /> ${esc(p.label || p.name)}</label>`).join("") || `<span class="muted">لا يوجد أفراد في طاقم الطلعات.</span>`}
+          </div>
+        </div>
         <label class="field"><span>ملاحظات</span><textarea name="notes">${esc(v.notes || "")}</textarea></label>
         <div class="actions-row" style="justify-content:flex-end">
           <button type="button" id="btn-voyf-cancel" class="btn btn-ghost">إلغاء</button>
@@ -2778,12 +3377,27 @@
         </div>
       </form>
     `);
+    $("#voy-crew-filter", modal)?.addEventListener("input", (e) => {
+      const q = String(e.target.value || "").trim().toLowerCase();
+      $$(".voy-crew-item", modal).forEach((el) => {
+        el.style.display = !q || (el.dataset.name || "").includes(q) ? "" : "none";
+      });
+    });
+    $("#voy-crew-all", modal)?.addEventListener("click", () => {
+      $$(".voy-crew-item", modal).forEach((el) => {
+        if (el.style.display !== "none") { const cb = $("input", el); if (cb) cb.checked = true; }
+      });
+    });
+    $("#voy-crew-none", modal)?.addEventListener("click", () => {
+      $$("#voy-crew-list input", modal).forEach((cb) => { cb.checked = false; });
+    });
     $("#btn-voyf-cancel", modal).addEventListener("click", closeModal);
     $("#voyage-form", modal).addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const memberIds = fd.getAll("member_ids").map(Number).filter(Boolean);
       try {
-        await api(vid ? `/api/voyages/${vid}` : "/api/voyages", {
+        const res = await api(vid ? `/api/voyages/${vid}` : "/api/voyages", {
           method: vid ? "PUT" : "POST",
           body: {
             name: fd.get("name"),
@@ -2797,6 +3411,10 @@
             notes: fd.get("notes"),
           },
         });
+        const savedId = vid || res?.id;
+        if (savedId && (vid || memberIds.length)) {
+          await api(`/api/voyages/${savedId}/members`, { method: "PUT", body: { person_ids: memberIds } });
+        }
         toast(vid ? "تم تحديث الطلعة." : "تمت إضافة الطلعة.", "success");
         closeModal();
         onSaved();
@@ -2818,14 +3436,16 @@
   ];
 
   async function openPositionHoldersModal(posId, posName) {
-    const [holdersRes, personsRes] = await Promise.all([
+    const [holdersRes, personsRes, histRes] = await Promise.all([
       api(`/api/lookups/position/${posId}/holders`),
       api("/api/lookups/person?active_only=true"),
+      api(`/api/lookups/position/${posId}/history`).catch(() => ({ history: [] })),
     ]);
     const curIds = new Set((holdersRes.holders || []).map((h) => h.person_id || h.id));
+    const history = histRes.history || [];
     openModal(`المصرّح لهم بالعمل الإضافي — ${posName}`, `
       <form id="pos-holders-form" class="form-stack">
-        <div class="chip-list" style="max-height:260px">
+        <div class="chip-list" style="max-height:220px">
           ${(personsRes.rows || []).map((p) => `
             <label class="chip-check"><input type="checkbox" name="pid" value="${p.id}" ${curIds.has(p.id) ? "checked" : ""} /> ${esc(p.label || p.name)}</label>
           `).join("") || `<span class="muted">لا يوجد أفراد.</span>`}
@@ -2835,6 +3455,24 @@
           <button type="submit" class="btn btn-primary">حفظ المصرّح لهم</button>
         </div>
       </form>
+      <div class="detail-section" style="margin-top:14px">
+        <h4>📜 سجل التعيينات السابقة والحالية (${history.length})</h4>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>الشخص</th><th>من</th><th>إلى</th><th>بواسطة</th></tr></thead>
+            <tbody>
+              ${history.length ? history.map((h) => `
+                <tr>
+                  <td><strong>${esc(h.name || `#${h.person_id}`)}</strong></td>
+                  <td>${esc(h.valid_from || "—")}</td>
+                  <td>${h.valid_to ? esc(h.valid_to) : `<span class="badge badge-success">حالي</span>`}</td>
+                  <td style="font-size:12px">${esc(h.assigned_by || "—")}${h.ended_by ? ` • أنهى: ${esc(h.ended_by)}` : ""}</td>
+                </tr>
+              `).join("") : `<tr><td colspan="4" class="empty-cell">لا يوجد سجل تعيينات بعد.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
     `);
     $("#btn-ph-cancel", modal).addEventListener("click", closeModal);
     $("#pos-holders-form", modal).addEventListener("submit", async (e) => {
@@ -3057,6 +3695,7 @@
           <label class="check-field" style="font-size:12px"><input type="checkbox" id="chk-bak-files" checked /> تضمين المرفقات</label>
           <input type="password" id="inp-bak-pass" placeholder="كلمة تشفير النسخة (اختياري AES-256)" style="width:210px;padding:5px 8px;font-size:12px" autocomplete="new-password" />
           <button id="btn-quick-backup" class="btn btn-secondary btn-sm">💾 تنزيل نسخة احتياطية</button>
+          <button id="btn-weekly-backup" class="btn btn-secondary btn-sm">📅 أخذ نسخة أسبوعية الآن</button>
           <label class="btn btn-danger-outline btn-sm" style="cursor:pointer">
             ♻️ فحص واستعادة نسخة (ZIP / CSBAK)
             <input id="input-restore-zip" type="file" accept=".zip,.csbak" class="hidden" />
@@ -3157,7 +3796,7 @@
           <div class="form-grid">
             <label class="field"><span>اسم المستخدم</span><input name="username" required /></label>
             <label class="field"><span>الاسم الكامل</span><input name="full_name" required /></label>
-            <label class="field"><span>كلمة المرور</span><input name="password" type="password" required minlength="6" /></label>
+            <label class="field"><span>كلمة المرور</span><input name="password" type="password" required minlength="8" /></label>
             <label class="field"><span>الدور</span>
               <select name="role">
                 <option value="viewer">مشاهد</option>
@@ -3217,7 +3856,7 @@
                 <option value="admin" ${u.role === "admin" ? "selected" : ""}>مدير النظام</option>
               </select>
             </label>
-            <label class="field"><span>إعادة تعيين كلمة المرور (اختياري)</span><input name="new_password" type="password" minlength="6" placeholder="اتركه فارغاً للإبقاء على الحالية" /></label>
+            <label class="field"><span>إعادة تعيين كلمة المرور (اختياري)</span><input name="new_password" type="password" minlength="8" placeholder="اتركه فارغاً للإبقاء على الحالية" /></label>
             <label class="field"><span>ربط الحساب بشخص</span>
               <select name="person_id">
                 <option value="">— غير مربوط —</option>
@@ -3291,6 +3930,14 @@
             : `<div class="badge badge-danger" style="display:block;padding:8px 12px;margin-bottom:10px">⚠️ تنبيه أمني: تم اكتشاف ${res.issues_count} خلل في سلسلة سلامة سجل العمليات!</div>`;
         }
         toast(res.ok ? "سجل العمليات سليم تماماً." : "تم اكتشاف تلاعب محتمل في سجل العمليات!", res.ok ? "success" : "error");
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+
+    $("#btn-weekly-backup", root)?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/backup/weekly-now", { method: "POST" });
+        toast(`تم حفظ النسخة الأسبوعية بنجاح${res.filename ? `: ${res.filename}` : ""}.`, "success");
+        renderAdmin(root);
       } catch (ex) { toast(ex.message, "error"); }
     });
 

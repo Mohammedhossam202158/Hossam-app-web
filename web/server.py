@@ -648,6 +648,8 @@ def _build_filters(
     overdue: bool = False,
     favorites_only: bool = False,
     origin_entity_id: int | None = None,
+    recipient_entity_id: int | None = None,
+    intended_entity_id: int | None = None,
     branch_id: int | None = None,
     department_id: int | None = None,
     person_id: int | None = None,
@@ -669,6 +671,8 @@ def _build_filters(
         overdue=bool(overdue),
         favorites_only=bool(favorites_only),
         origin_entity_id=origin_entity_id,
+        recipient_entity_id=recipient_entity_id,
+        intended_entity_id=intended_entity_id,
         branch_id=branch_id,
         department_id=department_id,
         person_id=person_id,
@@ -705,6 +709,8 @@ def api_list_records(
     overdue: bool = False,
     favorites_only: bool = False,
     origin_entity_id: int | None = None,
+    recipient_entity_id: int | None = None,
+    intended_entity_id: int | None = None,
     branch_id: int | None = None,
     department_id: int | None = None,
     person_id: int | None = None,
@@ -728,6 +734,8 @@ def api_list_records(
         overdue=overdue,
         favorites_only=favorites_only,
         origin_entity_id=origin_entity_id,
+        recipient_entity_id=recipient_entity_id,
+        intended_entity_id=intended_entity_id,
         branch_id=branch_id,
         department_id=department_id,
         person_id=person_id,
@@ -767,6 +775,8 @@ def api_export_records_excel(
     overdue: bool = False,
     favorites_only: bool = False,
     origin_entity_id: int | None = None,
+    recipient_entity_id: int | None = None,
+    intended_entity_id: int | None = None,
     branch_id: int | None = None,
     department_id: int | None = None,
     person_id: int | None = None,
@@ -787,6 +797,8 @@ def api_export_records_excel(
         overdue=overdue,
         favorites_only=favorites_only,
         origin_entity_id=origin_entity_id,
+        recipient_entity_id=recipient_entity_id,
+        intended_entity_id=intended_entity_id,
         branch_id=branch_id,
         department_id=department_id,
         person_id=person_id,
@@ -803,6 +815,15 @@ def api_export_records_excel(
     res = reports.search_records(f, kind=kind, limit=None, offset=0)
     path = sv.export_excel(res.rows, kind=kind)
     return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/api/records/{kind}/{cid}/visits-voyages")
+def api_record_visits_voyages(kind: str, cid: int):
+    security.require("view")
+    return _clean({
+        "visits": visits.visits_of_record(kind, cid),
+        "voyages": voyages.voyages_of_record(kind, cid),
+    })
 
 
 @app.get("/api/records/{kind}/{cid}")
@@ -839,6 +860,7 @@ def _prepare_record_payload(payload: dict[str, Any]) -> tuple[dict, list[dict], 
         "recipient_entity_id": payload.get("recipient_entity_id") or None,
         "receiving_entity_id": payload.get("receiving_entity_id") or None,
         "intended_entity_id": payload.get("intended_entity_id") or None,
+        "department_id": payload.get("department_id") or None,
         "response_required": bool(payload.get("response_required", False)),
         "response_immediate": bool(payload.get("response_immediate", False)),
         "response_deadline": _parse_dt(payload.get("response_deadline")),
@@ -1459,6 +1481,11 @@ def api_position_holders(pos_id: int):
     return _clean({"holders": sv.position_holders(pos_id)})
 
 
+@app.get("/api/lookups/position/{pos_id}/history")
+def api_position_history(pos_id: int):
+    return _clean({"history": sv.position_history(pos_id)})
+
+
 @app.put("/api/lookups/position/{pos_id}/holders")
 def api_set_position_holders(pos_id: int, payload: dict[str, Any]):
     pids = [int(x) for x in (payload.get("person_ids") or []) if x]
@@ -1612,7 +1639,8 @@ def api_backup_info():
 
 @app.post("/api/backup/inspect")
 async def api_inspect_backup(file: UploadFile = File(...), password: str = Form("")):
-    security.require("restore")
+    if sv.has_users():
+        security.require("restore")
     raw = await file.read()
     encrypted = crypto_utils.is_encrypted_backup(raw)
     if encrypted:
@@ -1632,6 +1660,19 @@ async def api_inspect_backup(file: UploadFile = File(...), password: str = Form(
     info_out = dict(info) if isinstance(info, dict) else {"info": info}
     info_out["encrypted"] = encrypted
     return _clean(info_out)
+
+
+@app.post("/api/backup/weekly-now")
+def api_weekly_backup_now(request: Request):
+    security.require("backup")
+    path = sv.weekly_backup(keep=8, force=True)
+    sv.log_security_event(
+        "backup_weekly_manual",
+        "system",
+        None,
+        {"filename": path.name if path else "", "ip": _client_ip(request)},
+    )
+    return _clean({"ok": True, "path": str(path) if path else "", "filename": path.name if path else ""})
 
 
 @app.post("/api/backup/quick")
@@ -1658,7 +1699,9 @@ def api_quick_backup(request: Request, include_files: bool = True):
 
 @app.post("/api/backup/restore")
 async def api_restore_backup(request: Request, file: UploadFile = File(...), password: str = Form("")):
-    security.require("restore")
+    fresh = not sv.has_users()
+    if not fresh:
+        security.require("restore")
     raw = await file.read()
     encrypted = crypto_utils.is_encrypted_backup(raw)
     if encrypted:
@@ -1674,5 +1717,6 @@ async def api_restore_backup(request: Request, file: UploadFile = File(...), pas
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
-    sv.log_security_event("backup_restore", "system", None, {"encrypted": encrypted, "ip": _client_ip(request)})
+    if not fresh:
+        sv.log_security_event("backup_restore", "system", None, {"encrypted": encrypted, "ip": _client_ip(request)})
     return _clean({"ok": True, "result": res, "encrypted": encrypted})

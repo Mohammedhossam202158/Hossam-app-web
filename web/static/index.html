@@ -44,11 +44,17 @@
           <input name="full_name" type="text" required placeholder="مثال: مدير النظام" />
         </label>
         <label class="field">
-          <span>كلمة المرور (6 أحرف على الأقل)</span>
-          <input name="password" type="password" required minlength="6" />
+          <span>كلمة المرور (8 أحرف على الأقل: حروف وأرقام)</span>
+          <input name="password" type="password" required minlength="8" />
         </label>
         <div id="firstrun-error" class="alert alert-danger hidden" role="alert"></div>
         <button type="submit" class="btn btn-primary btn-lg">إنشاء الحساب وبدء العمل</button>
+        <div style="text-align:center;margin-top:6px;padding-top:10px;border-top:1px solid var(--border)">
+          <label class="btn btn-secondary btn-sm" style="cursor:pointer">
+            ♻️ لدي نسخة احتياطية قديمة — استعادتها (ZIP / CSBAK)
+            <input id="firstrun-restore-input" type="file" accept=".zip,.csbak" class="hidden" />
+          </label>
+        </div>
       </form>
     </div>
   </section>
@@ -103,6 +109,7 @@
         </div>
 
         <div class="topbar-left">
+          <button id="btn-font-settings" class="btn btn-ghost btn-sm" title="حجم ونوع الخط">🔤 الخط</button>
           <button id="btn-refresh-view" class="btn btn-ghost btn-sm" title="تحديث البيانات الحالية">🔄 تحديث</button>
           <button id="btn-notifications" class="btn btn-ghost btn-sm" title="الإشعارات">
             🔔 الإشعارات <span id="notif-badge" class="badge badge-danger hidden">0</span>

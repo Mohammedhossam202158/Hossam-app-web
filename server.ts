@@ -450,6 +450,35 @@ function relatedRecordsFor(kind: RecordKind, cid: number) {
     }));
 }
 
+app.get('/api/records/:kind/:cid/visits-voyages', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view');
+  const kind = parseKind(req.params.kind);
+  const cid = Number(req.params.cid);
+  const vLinksForRec = store.data.visit_links.filter((l) => l.kind === kind && l.record_id === cid);
+  const linkedVisits = store.data.visits
+    .filter((v) => !v.is_deleted && vLinksForRec.some((l) => l.visit_id === v.id))
+    .map((v) => ({
+      id: v.id,
+      company: store.getLookupName('company', v.company_id) || '',
+      subject: v.subject || '',
+      start_date: v.start_date,
+      end_date: v.end_date,
+      roles: vLinksForRec.filter((l) => l.visit_id === v.id).map((l) => l.role),
+    }));
+  const voyLinksForRec = store.data.voyage_links.filter((l) => l.kind === kind && l.record_id === cid);
+  const linkedVoyages = store.data.voyages
+    .filter((v) => !v.is_deleted && (voyLinksForRec.some((l) => l.voyage_id === v.id) || (kind === 'correspondence' && v.success_report_id === cid)))
+    .map((v) => ({
+      id: v.id,
+      name: v.name || '',
+      topic: v.topic || '',
+      start_at: v.start_at,
+      end_at: v.end_at,
+      is_report: kind === 'correspondence' && v.success_report_id === cid,
+    }));
+  res.json({ visits: linkedVisits, voyages: linkedVoyages });
+});
+
 app.get('/api/records/:kind/:cid', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'view');
   const kind = parseKind(req.params.kind);
@@ -459,6 +488,10 @@ app.get('/api/records/:kind/:cid', (req, res) => {
   const allPres = store.data.presentations.filter((p) => p.kind === kind && p.record_id === cid);
   res.json({
     ...store.recordDict(rec, me),
+    entity_ids: {
+      directed: rec.directed_entity_ids || [],
+      recipient: rec.recipient_entity_ids || (rec.recipient_entity_id ? [rec.recipient_entity_id] : []),
+    },
     presentations: allPres.filter((p) => p.purpose !== 'response'),
     resp_tasks: allPres.filter((p) => p.purpose === 'response'),
     related: relatedRecordsFor(kind, cid),
@@ -1560,6 +1593,24 @@ app.get('/api/lookups/position/:pos_id/holders', (req, res) => {
   res.json({ holders });
 });
 
+app.get('/api/lookups/position/:pos_id/history', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view');
+  const posId = String(Number(req.params.pos_id));
+  const pids = store.data.position_holders[posId] || [];
+  const history = pids
+    .map((pid) => store.data.lookups.find((l) => l.kind === 'person' && l.id === pid))
+    .filter((p): p is NonNullable<typeof p> => Boolean(p))
+    .map((p) => ({
+      person_id: p.id,
+      name: [p.rank, p.name].filter(Boolean).join(' '),
+      valid_from: '',
+      valid_to: null,
+      assigned_by: '',
+      ended_by: '',
+    }));
+  res.json({ history });
+});
+
 app.put('/api/lookups/position/:pos_id/holders', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'manage_lists');
   const posId = String(Number(req.params.pos_id));
@@ -1866,9 +1917,22 @@ app.get('/api/backup/info', (req, res) => {
 });
 
 app.post('/api/backup/inspect', uploadMem.single('file'), (req, res) => {
-  store.require(getAuth(req).currentUser, 'restore');
+  if (store.data.users.length > 0) {
+    store.require(getAuth(req).currentUser, 'restore');
+  }
   if (!req.file) throw new AppError('لم يتم اختيار ملف النسخة الاحتياطية.');
   res.json(store.inspectBackupZip(req.file.buffer));
+});
+
+app.post('/api/backup/weekly-now', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'backup');
+  const buf = store.createQuickBackupZip(me, true);
+  const bakDir = path.join(DATA_DIR, 'backups');
+  fs.mkdirSync(bakDir, { recursive: true });
+  const filename = `weekly_backup_${todayIso()}.zip`;
+  const outPath = path.join(bakDir, filename);
+  fs.writeFileSync(outPath, buf);
+  res.json({ ok: true, path: outPath, filename });
 });
 
 app.post('/api/backup/quick', (req, res) => {
@@ -1881,7 +1945,10 @@ app.post('/api/backup/quick', (req, res) => {
 });
 
 app.post('/api/backup/restore', uploadMem.single('file'), (req, res) => {
-  const me = store.require(getAuth(req).currentUser, 'restore');
+  const fresh = store.data.users.length === 0;
+  const me = fresh
+    ? ({ id: 0, username: 'firstrun', full_name: 'First Run', role: 'admin', is_active: true, password_hash: '', person_id: null, branch_id: null } as unknown as User)
+    : store.require(getAuth(req).currentUser, 'restore');
   if (!req.file) throw new AppError('لم يتم اختيار ملف النسخة الاحتياطية.');
   const result = store.restoreFromBackupZip(me, req.file.buffer);
   res.json({ ok: true, result });
