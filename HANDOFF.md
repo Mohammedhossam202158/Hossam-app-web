@@ -1,8 +1,8 @@
 # HANDOFF.md — حالة المشروع وملخص الاستلام المستمر
 
 > **آخر تحديث:** 2026-12-24  
-> **الفرع النشط:** `main` (`https://github.com/AshramGitHub/Hossam-app-web`)  
-> **آخر Commit قبل هذا الملف:** `5e03a00`
+> **الفرع النشط:** `main` (`https://github.com/Mohammedhossam202158/Hossam-app-web`)  
+> **آخر Commit قبل هذا التحديث:** `5e59df8`
 
 ---
 
@@ -36,6 +36,11 @@
    - علامة مائية لردع التسريب (DLP Watermark) في تقارير الطباعة HTML/PDF.
    - سلسلة توقيع HMAC لسجل العمليات (`audit_chain` + `GET /api/audit/verify`).
    - ترويسات أمان صارمة (`CSP`, `Referrer-Policy`, `Permissions-Policy`, `HSTS`).
+4. **إصلاح الإغلاق المفاجئ (Access Violation / SIGSEGV أثناء GC) في نسخة سطح المكتب (`PySide6 6.12.1`)**:
+   - **السبب الجذري (`app/ui_scope.py`):** `_AccountProxy` كان يُمرّر `_AccountModel` كأب `QObject` (`super().__init__(model)`) مع جعله `sourceModel`، بينما `_AccountModel` نفسه بلا أب Qt (`parent=None`) في `AccountPickerDialog` — مما كان يُدخل الاثنين في دورة مرجعية بجامع القمامة (GC) ويسبب `Access Violation / SIGSEGV` بمجرد تشغيل الـ GC بعد استخدام «عرض حساب شخص».
+   - **الإصلاح:** فصل علاقة الأبوة في `_AccountProxy` (`super().__init__(parent)`)، ربط `model_` و`proxy` بنافذة `AccountPickerDialog`، وفصل النموذج والوسيط قبل `deleteLater()`.
+   - **إصلاحات استقرار مرافقة:** تصحيح `database.LOGS_DIR` → `database.LOG_DIR` في `main.py` لتفعيل تسجيل `logs/crash.log` عبر `faulthandler`، وربط إشارة `_backup_done` بـ `Qt.ConnectionType.QueuedConnection` في `app/ui.py`.
+   - **اختبار انحدار جديد:** `tests/test_desktop_gc_stability.py`.
 
 ---
 
@@ -43,13 +48,13 @@
 - `node --check web/static/app.js` ✅
 - `npm run lint` (`tsc --noEmit`) ✅
 - تطابق مسارات API بين `web/server.py` و `server.ts`: **93 / 93** ✅
-- اختبارات Python (`unittest`): **32 / 32 ناجحة** ✅
+- اختبارات Python (`unittest` شاملة `test_desktop_gc_stability`): **35 / 35 ناجحة** ✅
 
 ---
 
 ## 4. الخطوة التالية (المرحلة القادمة)
-- المستخدم يقوم الآن بمراجعة النسخة المطابقة 100% للديسكتوب عبر المتصفح / AI Studio.
-- بمجرد تأكيد المستخدم على المطابقة الكاملة، نبدأ في **مرحلة التحسينات والتعديلات الجديدة** التي سيطلبها المستخدم.
+- التحقق من استقرار نسخة الديسكتوب على جهاز المستخدم بعد سحب الإصلاح الأخير (`git pull`).
+- استكمال مراجعة نسخة الويب والبدء في **مرحلة التحسينات والتعديلات الجديدة** التي سيطلبها المستخدم.
 
 ---
 

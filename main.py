@@ -17,8 +17,8 @@ def _install_crash_guards() -> None:
     """حماية ضد الإغلاق الصامت: يسجّل أي استثناء غير معالج في السجل ويفعّل faulthandler للأعطال الأصلية."""
     global _CRASH_FH
     try:
-        database.LOGS_DIR.mkdir(parents=True, exist_ok=True)
-        _CRASH_FH = open(database.LOGS_DIR / "crash.log", "a", encoding="utf-8")
+        database.LOG_DIR.mkdir(parents=True, exist_ok=True)
+        _CRASH_FH = open(database.LOG_DIR / "crash.log", "a", encoding="utf-8")
         faulthandler.enable(file=_CRASH_FH, all_threads=True)
     except Exception:
         pass

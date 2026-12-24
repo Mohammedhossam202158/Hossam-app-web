@@ -67,8 +67,8 @@ class _AccountModel(QAbstractTableModel):
 class _AccountProxy(QSortFilterProxyModel):
     """بحث بكل كلمات النص (الحساب/الشخص/الفرع/الأعمال/اسم المستخدم) وترتيب بنص مطبَّع (عربي صحيح)."""
 
-    def __init__(self, model: _AccountModel):
-        super().__init__(model)
+    def __init__(self, model: _AccountModel, parent=None):
+        super().__init__(parent)
         self.setSourceModel(model)
         self.setSortRole(_AccountModel.SORT_ROLE)
         self.words: list[str] = []
@@ -78,7 +78,10 @@ class _AccountProxy(QSortFilterProxyModel):
         self.invalidateFilter()
 
     def filterAcceptsRow(self, source_row, _parent) -> bool:      # noqa: N802
-        hay = self.sourceModel().hay[source_row]
+        src = self.sourceModel()
+        if src is None:
+            return False
+        hay = src.hay[source_row]
         return all(w in hay for w in self.words)
 
 
@@ -98,8 +101,9 @@ class AccountPickerDialog(QDialog):
         self.selected_id: int | None = None
         self._user_resized = False
         self.rows = viewscope.list_accounts()
-        self.model_ = _AccountModel(self.rows)
-        self.proxy = _AccountProxy(self.model_)
+        # ربط النموذج والوسيط بالنافذة (وليس الوسيط بالنموذج) لمنع دورة مرجعية تسبب تعطل PySide6 أثناء جمع القمامة (GC)
+        self.model_ = _AccountModel(self.rows, self)
+        self.proxy = _AccountProxy(self.model_, self)
         self.search = QLineEdit(); self.search.setPlaceholderText("🔎  ابحث باسم الشخص أو الحساب أو الفرع أو العمل الإضافي...")
         self.search.setMinimumHeight(36)
         self.search.setClearButtonEnabled(True)
@@ -310,6 +314,11 @@ class ScopeToggle(QWidget):
             else:
                 self.bar.set_value(self._last, emit=False)
         finally:
+            try:
+                dlg.table.setModel(None)
+                dlg.proxy.setSourceModel(None)
+            except RuntimeError:
+                pass
             dlg.deleteLater()
 
     def _sync_label(self) -> None:

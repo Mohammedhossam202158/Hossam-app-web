@@ -3985,7 +3985,7 @@ class MainWindow(QMainWindow):
         self.signals_page.changed.connect(self._update_badges)
         self.pending_page.changed.connect(self.refresh_all)
         self.pending_page.open_distribution.connect(self.open_distribution_view)
-        self._backup_done.connect(self._update_backup_note)
+        self._backup_done.connect(self._update_backup_note, Qt.ConnectionType.QueuedConnection)
 
         QShortcut(QKeySequence("Ctrl+N"), self, activated=lambda: self.current_list().add_item())
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self.focus_search)
