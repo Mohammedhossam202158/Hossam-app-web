@@ -2,7 +2,7 @@
 
 > **آخر تحديث:** 2026-12-24  
 > **الفرع النشط:** `main` (`https://github.com/Mohammedhossam202158/Hossam-app-web`)  
-> **آخر Commit قبل هذا التحديث:** `3168be7`
+> **آخر Commit قبل هذا التحديث:** `93be9f7`
 
 ---
 
@@ -42,11 +42,15 @@
    - قفل تسجيل الدخول (5 محاولات/15 دقيقة)، انتهاء الجلسة بالخمول (30 دقيقة)، النسخ والاستعادة المشفّرة (`.csbak`) في `BackupPage` و`FirstRunDialog`، زر التحقق من `audit_chain` في `AuditPage`، ختم DLP في تقارير المتابعة والطاقم، وحماية CSRF (`Origin`/`Referer`) في `web/server.py` و`server.ts`.
 6. **تنظيف وتحديث حزمة الاختبارات القديمة لتوافق سياسة كلمة المرور الجديدة (8+ أحرف + حروف وأرقام)** (`3168be7`):
    - تحديث 11 ملف اختبار كانت تستخدم كلمات مرور قديمة من 7 أحرف (`secret1`/`secret2`/`secret3`) وإصلاح استيراد `Qt` في `tests/test_view_as_account.py`.
-7. **فحص حي شامل لنسخة الويب (Step 3) وإصلاحات واجهة UX/RTL**:
+7. **فحص حي شامل لنسخة الويب (Step 3) وإصلاحات واجهة UX/RTL** (`93be9f7`):
    - اختبار حي في المتصفح لجميع الصفحات الـ 12 + تبويبات لوحة المعلومات الـ 7 + شاشة أول تشغيل + إنشاء مكاتبة + التحقق من `audit_chain` (صفر أخطاء JS وصفر أخطاء شبكة غير متوقعة).
    - إصلاح تسمية المرفق في نموذج إضافة السجل (`web/static/app.js`) لتوضيح أنه مطلوب عند الإنشاء واختياري عند التعديل فقط.
    - عزل اتجاه مسارات الملفات (`dir="ltr"`) في صفحة النسخ الاحتياطي (`web/static/app.js`) لمنع تشوّه المسار في واجهة RTL.
    - ضبط عرض حقل البحث في شريط الفلاتر (`web/static/styles.css`) لمنع نزول زر `مسح` لسطر منفرد على شاشات 1280px.
+8. **تجهيز بناء نسخة الإنتاج المحمولة EXE (Step 4)**:
+   - تحديث `build_exe.bat` لمزامنة `requirements.txt` تلقائياً (`requirements.installed.txt`) وتضمين `--collect-all cryptography` و`--hidden-import app.crypto_utils` لضمان عمل النسخ الاحتياطي المشفر `.csbak` داخل الـ EXE.
+   - تحديث `CorrespondenceSystem.spec` بنفس الإعدادات (`collect_all('cryptography')`).
+   - إضافة اختبار حماية تلقائي (`test_exe_packaging_includes_cryptography_and_req_sync`) في `tests/test_desktop_gc_stability.py`.
 
 ---
 
@@ -54,14 +58,14 @@
 - `node --check web/static/app.js` ✅
 - `npm run lint` (`tsc --noEmit`) ✅
 - تطابق مسارات API بين `web/server.py` و `server.ts`: **94 / 94** ✅
-- اختبارات Python الأساسية (`test_web_localhost`, `test_security_hardening`, `test_phase9_notifications_backup`, `test_phase10_tables_ordering`, `test_desktop_gc_stability`): **37 / 37 ناجحة** ✅
+- اختبارات Python الأساسية (`test_web_localhost`, `test_security_hardening`, `test_phase9_notifications_backup`, `test_phase10_tables_ordering`, `test_desktop_gc_stability`): **38 / 38 ناجحة** ✅
 - اختبارات الديسكتوب المحدّثة (`test_view_as_account`, `test_topbar_design`, `test_phase8_review`, `test_phase7_collect`, `test_p1_distribution_auto`): **ناجحة بالكامل** ✅
 
 ---
 
 ## 4. الخطوة التالية (المرحلة القادمة)
-- مراجعة المستخدم الفعلية لنسخة الويب على الجهاز/الشبكة (`run_web.bat` / `update_and_run_lan_https_server.bat`) أو عبر AI Studio.
-- البدء في **مرحلة التحسينات والميزات الجديدة** التي سيحددها المستخدم (ثم بناء نسخة الإنتاج بـ `build_exe.bat` عند الرغبة).
+- تشغيل `update_and_run_desktop.bat` أو `build_exe.bat` على جهاز الويندوز لإنتاج النسخة المحمولة `dist\CorrespondenceSystem\CorrespondenceSystem.exe` عند الرغبة.
+- تنفيذ أي ميزات أو تحسينات جديدة يطلبها المستخدم في المستقبل.
 
 ---
 

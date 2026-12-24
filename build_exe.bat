@@ -36,13 +36,15 @@ if not exist ".venv\Scripts\python.exe" (
   )
 )
 
-if not exist ".venv\ready.txt" (
+fc /b "requirements.txt" ".venv\requirements.installed.txt" >nul 2>&1
+if errorlevel 1 (
   ".venv\Scripts\python.exe" -m pip install -r requirements.txt
   if errorlevel 1 (
     echo Failed to install packages. Check the internet connection and run again.
     pause
     exit /b 1
   )
+  copy /y "requirements.txt" ".venv\requirements.installed.txt" >nul 2>&1
   echo ok> ".venv\ready.txt"
 )
 
@@ -56,7 +58,7 @@ if errorlevel 1 (
   )
 )
 
-".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed --name CorrespondenceSystem --collect-data tzdata --hidden-import PySide6.QtPrintSupport --icon "app\resources\app.ico" --add-data "app\resources;app\resources" main.py
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --windowed --name CorrespondenceSystem --collect-data tzdata --collect-all cryptography --hidden-import PySide6.QtPrintSupport --hidden-import app.crypto_utils --icon "app\resources\app.ico" --add-data "app\resources;app\resources" main.py
 if errorlevel 1 (
   echo Build failed.
   pause

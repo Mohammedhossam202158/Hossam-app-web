@@ -1,16 +1,23 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_all, collect_data_files
 
 datas = [('app/resources', 'app/resources')]
 datas += collect_data_files('tzdata')
+binaries = []
+hiddenimports = ['PySide6.QtPrintSupport', 'app.crypto_utils']
+
+_crypto_datas, _crypto_bins, _crypto_hidden = collect_all('cryptography')
+datas += _crypto_datas
+binaries += _crypto_bins
+hiddenimports += _crypto_hidden
 
 
 a = Analysis(
     ['main.py'],
     pathex=[],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
-    hiddenimports=['PySide6.QtPrintSupport'],
+    hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

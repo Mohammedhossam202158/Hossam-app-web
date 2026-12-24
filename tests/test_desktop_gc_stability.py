@@ -83,6 +83,16 @@ print("GC_STABILITY_OK")
         self.assertIn("def verify_chain", admin_src)
         self.assertIn("function isSameOriginRequest", ts_src)
 
+    def test_exe_packaging_includes_cryptography_and_req_sync(self):
+        """التحقق من أن build_exe.bat وCorrespondenceSystem.spec يضمّنان cryptography ويزامنان requirements.txt."""
+        bat_src = (ROOT / "build_exe.bat").read_text(encoding="utf-8")
+        spec_src = (ROOT / "CorrespondenceSystem.spec").read_text(encoding="utf-8")
+        self.assertIn("requirements.installed.txt", bat_src)
+        self.assertIn("--collect-all cryptography", bat_src)
+        self.assertIn("app.crypto_utils", bat_src)
+        self.assertIn("collect_all('cryptography')", spec_src)
+        self.assertIn("app.crypto_utils", spec_src)
+
 
 if __name__ == "__main__":
     unittest.main()
