@@ -467,57 +467,7 @@
     });
   });
 
-  $("#btn-notifications").addEventListener("click", async () => {
-    try {
-      const data = await api("/api/notifications?limit=80");
-      const rows = data.items || [];
-      openModal(`الإشعارات (${data.unread} غير مقروء)`, `
-        <div class="actions-row" style="margin-bottom:12px">
-          <button id="btn-read-all-notifs" class="btn btn-secondary btn-sm">✔ تعليم الكل كمقروء</button>
-        </div>
-        <div class="form-stack">
-          ${rows.length ? rows.map((n) => {
-            const recKind = (n.kind === "signal" || n.entity === "signal") ? "signal"
-              : ((n.kind === "correspondence" || n.entity === "correspondence") ? "correspondence" : "");
-            const recId = n.record_id || n.entity_id || "";
-            return `
-              <div class="att-item" style="${n.unread ? "border-right:4px solid var(--primary);background:#eff6ff" : ""}">
-                <div>
-                  <div><strong>${esc(n.icon)} ${esc(n.text)}</strong></div>
-                  <div class="muted" style="font-size:12px">${esc(n.who)} • ${esc(n.when)}</div>
-                </div>
-                <div class="actions-row">
-                  ${recKind && recId ? `<button class="btn btn-sm btn-primary open-notif-rec-btn" data-id="${n.id}" data-kind="${recKind}" data-rid="${recId}">فتح السجل</button>` : ""}
-                  ${n.unread ? `<button class="btn btn-sm btn-ghost mark-notif-btn" data-id="${n.id}">تمت القراءة</button>` : ""}
-                </div>
-              </div>
-            `;
-          }).join("") : `<div class="muted" style="text-align:center;padding:20px">لا توجد إشعارات حالياً.</div>`}
-        </div>
-      `);
-      $("#btn-read-all-notifs", modal).addEventListener("click", async () => {
-        await api("/api/notifications/read-all", { method: "POST" });
-        state.boot.unread_notifications = 0;
-        updateNotifBadge();
-        closeModal();
-        toast("تم تعليم كل الإشعارات كمقروءة.", "success");
-      });
-      $$(".mark-notif-btn", modal).forEach((b) => b.addEventListener("click", async () => {
-        const res = await api(`/api/notifications/${b.dataset.id}/read`, { method: "POST" });
-        state.boot.unread_notifications = res.unread;
-        updateNotifBadge();
-        b.remove();
-      }));
-      $$(".open-notif-rec-btn", modal).forEach((b) => b.addEventListener("click", async () => {
-        try {
-          const res = await api(`/api/notifications/${b.dataset.id}/read`, { method: "POST" });
-          state.boot.unread_notifications = res.unread;
-          updateNotifBadge();
-        } catch (_) {}
-        openRecordDetails(b.dataset.kind, Number(b.dataset.rid), () => loadView(state.view));
-      }));
-    } catch (ex) { toast(ex.message, "error"); }
-  });
+  $("#btn-notifications").addEventListener("click", () => loadView("notifications"));
 
   // Navigation
   $$("#main-nav .nav-item").forEach((btn) => {
@@ -525,6 +475,107 @@
       btn.addEventListener("click", () => loadView(btn.dataset.view));
     }
   });
+
+  const notifState = { seg: "all" };
+
+  async function renderNotifications(root) {
+    const data = await api("/api/notifications?limit=200");
+    const allItems = data.items || [];
+    state.boot.unread_notifications = data.unread ?? 0;
+    updateNotifBadge();
+
+    const isReply = (n) => String(n.action || n.kind_key || n.text || "").includes("رد") || n.category === "replied";
+    const isNew = (n) => Boolean(n.unread);
+    const filtered = allItems.filter((n) => {
+      if (notifState.seg === "new") return isNew(n);
+      if (notifState.seg === "replied") return isReply(n);
+      return true;
+    });
+    const newCnt = allItems.filter(isNew).length;
+    const repCnt = allItems.filter(isReply).length;
+
+    root.innerHTML = `
+      <div class="dash-header">
+        <div>
+          <h2 style="margin:0">الإشعارات <span class="badge badge-info">${allItems.length}</span></h2>
+          <div class="dash-sub">آخر الأحداث والردود والمكاتبات الجديدة الخاصة بحسابك</div>
+        </div>
+        <div class="actions-row">
+          <button type="button" id="btn-notifs-read-all" class="btn btn-success btn-sm">✔ تعليم الكل كمقروء</button>
+          <button type="button" id="btn-notifs-refresh" class="btn btn-secondary btn-sm">تحديث</button>
+        </div>
+      </div>
+
+      <div class="dash-seg-bar" role="tablist">
+        <button type="button" class="dash-seg-btn notif-seg-btn ${notifState.seg === "all" ? "active" : ""}" data-seg="all">🔔 الكل (${allItems.length})</button>
+        <button type="button" class="dash-seg-btn notif-seg-btn ${notifState.seg === "new" ? "active" : ""}" data-seg="new">🆕 جديدة (${newCnt})</button>
+        <button type="button" class="dash-seg-btn notif-seg-btn ${notifState.seg === "replied" ? "active" : ""}" data-seg="replied">↩ ردود (${repCnt})</button>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th style="width:52px">الحالة</th><th>الإشعار والتفاصيل</th><th>المستخدم</th><th>الوقت</th><th>إجراءات</th></tr></thead>
+          <tbody>
+            ${filtered.length ? filtered.map((n) => {
+              const recKind = (n.kind === "signal" || n.entity === "signal") ? "signal"
+                : ((n.kind === "correspondence" || n.entity === "correspondence") ? "correspondence" : "");
+              const recId = n.record_id || n.entity_id || "";
+              return `
+                <tr style="${n.unread ? "background:#eff6ff;font-weight:600" : ""}">
+                  <td>${n.unread ? `<span class="badge badge-info">جديد</span>` : `<span class="muted">${esc(n.icon || "•")}</span>`}</td>
+                  <td>${esc(n.icon || "")} ${esc(n.text || "")}</td>
+                  <td>${esc(n.who || "—")}</td>
+                  <td style="font-size:12px">${esc(n.when || "—")}</td>
+                  <td>
+                    <div class="actions-row">
+                      ${recKind && recId ? `<button class="btn btn-sm btn-success notif-open-rec" data-id="${n.id}" data-kind="${recKind}" data-rid="${recId}">📎 فتح التفاصيل</button>` : ""}
+                      ${recKind && recId && can("edit") ? `<button class="btn btn-sm btn-secondary notif-edit-rec" data-id="${n.id}" data-kind="${recKind}" data-rid="${recId}">تعديل السجل</button>` : ""}
+                      ${n.unread ? `<button class="btn btn-sm btn-ghost notif-mark-one" data-id="${n.id}">✔ تعليم كمقروء</button>` : ""}
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }).join("") : `<tr><td colspan="5" class="empty-cell">لا توجد إشعارات مطابقة حالياً.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    $$(".notif-seg-btn", root).forEach((b) => b.addEventListener("click", () => {
+      notifState.seg = b.dataset.seg;
+      renderNotifications(root);
+    }));
+    $("#btn-notifs-refresh", root).addEventListener("click", () => renderNotifications(root));
+    $("#btn-notifs-read-all", root).addEventListener("click", async () => {
+      await api("/api/notifications/read-all", { method: "POST" });
+      state.boot.unread_notifications = 0;
+      updateNotifBadge();
+      toast("تم تعليم كل الإشعارات كمقروءة.", "success");
+      renderNotifications(root);
+    });
+    $$(".notif-mark-one", root).forEach((b) => b.addEventListener("click", async () => {
+      const res = await api(`/api/notifications/${b.dataset.id}/read`, { method: "POST" });
+      state.boot.unread_notifications = res.unread;
+      updateNotifBadge();
+      renderNotifications(root);
+    }));
+    $$(".notif-open-rec", root).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        const res = await api(`/api/notifications/${b.dataset.id}/read`, { method: "POST" });
+        state.boot.unread_notifications = res.unread;
+        updateNotifBadge();
+      } catch (_) {}
+      openRecordDetails(b.dataset.kind, Number(b.dataset.rid), () => renderNotifications(root));
+    }));
+    $$(".notif-edit-rec", root).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        const res = await api(`/api/notifications/${b.dataset.id}/read`, { method: "POST" });
+        state.boot.unread_notifications = res.unread;
+        updateNotifBadge();
+      } catch (_) {}
+      openRecordForm(b.dataset.kind, Number(b.dataset.rid), () => renderNotifications(root));
+    }));
+  }
 
   async function loadView(view) {
     state.view = view;
@@ -538,8 +589,11 @@
       else if (view === "distribution") await renderDistribution(root);
       else if (view === "visits") await renderVisits(root);
       else if (view === "voyages") await renderVoyages(root);
+      else if (view === "notifications") await renderNotifications(root);
       else if (view === "lookups") await renderLookups(root);
-      else if (view === "admin") await renderAdmin(root);
+      else if (view === "backup") await renderBackupPage(root);
+      else if (view === "users" || view === "admin") await renderUsersPage(root);
+      else if (view === "audit") await renderAuditPage(root);
     } catch (ex) {
       root.innerHTML = `<div class="alert alert-danger">${esc(ex.message)}</div>`;
     }
@@ -2384,84 +2438,263 @@
     });
   }
 
-  // ---------------------------------------------------------------- 3. Follow-up Center
+  // ---------------------------------------------------------------- 3. Follow-up Center (Desktop PendingPage Parity)
+  const fuState = { seg: "all", showFilters: false, text: "", kind: "" };
+
   async function renderFollowup(root) {
-    const data = await api("/api/followup");
-    const pending = data.pending || [];
+    const [data, distRes, visitsRes, voyagesRes] = await Promise.all([
+      api("/api/followup"),
+      api("/api/distribution?status=pending").catch(() => ({ rows: [] })),
+      api("/api/visits").catch(() => ({ rows: [] })),
+      api("/api/voyages").catch(() => ({ rows: [] })),
+    ]);
+    const rawPending = data.pending || [];
     const done = data.done || [];
+    const distRows = distRes.rows || [];
+    const needVisits = (visitsRes.rows || []).filter((v) => v.state?.key === "needs_report" || v.state?.key === "ongoing");
+    const needVoyages = (voyagesRes.rows || []).filter((v) => v.state?.key === "needs_completion" || v.state?.key === "ongoing");
+
+    const isResp = (p) => p.purpose === "response" || String(p.category || p.task_label || p.label || "").includes("رد");
+    const isPres = (p) => p.purpose === "present" || String(p.category || p.task_label || p.label || "").includes("عرض");
+    const isLate = (p) => Boolean(p.overdue || p.state === "overdue");
+    const isUnassigned = (p) => !p.presentation_id && !p.pid;
+
+    const textQ = fuState.text.trim().toLowerCase();
+    const matchText = (s) => !textQ || String(s || "").toLowerCase().includes(textQ);
+    const matchKind = (k) => !fuState.kind || k === fuState.kind;
+
+    const respList = rawPending.filter((p) => isResp(p) && matchKind(p.kind) && matchText(`${p.number} ${p.title} ${p.target || p.task_label}`));
+    const lateList = rawPending.filter((p) => isResp(p) && isLate(p) && matchKind(p.kind) && matchText(`${p.number} ${p.title} ${p.target || p.task_label}`));
+    const presList = rawPending.filter((p) => isPres(p) && matchKind(p.kind) && matchText(`${p.number} ${p.title} ${p.target || p.task_label}`));
+    const unassList = rawPending.filter((p) => isUnassigned(p) && matchKind(p.kind) && matchText(`${p.number} ${p.title} ${p.target || p.task_label}`));
+    const pendFiltered = rawPending.filter((p) => matchKind(p.kind) && matchText(`${p.number} ${p.title} ${p.target || p.task_label}`));
+    const distFiltered = distRows.filter((r) => matchKind(r.kind) && matchText(`${r.number} ${r.title} ${r.target_name}`));
+    const visitsFiltered = needVisits.filter((v) => matchText(`${v.company || v.company_name} ${v.subject}`));
+    const voyagesFiltered = needVoyages.filter((v) => matchText(`${v.name} ${v.topic}`));
+    const doneFiltered = done.filter((d) => matchKind(d.kind) && matchText(`${d.number} ${d.title} ${d.target || d.task_label}`));
+
+    const totalAll = pendFiltered.length + distFiltered.length + visitsFiltered.length + voyagesFiltered.length;
+
+    const SEGS = [
+      ["all", `📋 الكل (${totalAll})`],
+      ["response", `↩ الردود (${respList.length})`],
+      ["late_reply", `⏰ ردود متأخرة (${lateList.length})`],
+      ["present", `👁 العرض (${presList.length})`],
+      ["unassigned", `❓ لم يُسند (${unassList.length})`],
+      ["dist", `📬 التوزيعات الإلكترونية (${distFiltered.length})`],
+      ["visits", `🏢 زيارات تحتاج تقريراً / متابعة (${visitsFiltered.length})`],
+      ["voyages", `⚓ طلعات إبحار تحتاج متابعة (${voyagesFiltered.length})`],
+      ["done", `✅ المكتملة حديثاً (${doneFiltered.length})`],
+    ];
+
+    const renderRecRows = (list) => list.map((p) => {
+      const k = p.kind === "signal" ? "signal" : "correspondence";
+      const rid = p.record_id || p.id;
+      const pid = p.presentation_id || p.pid;
+      const respFlag = isResp(p);
+      return `
+        <tr>
+          <td><span class="badge ${k === "signal" ? "badge-info" : "badge-neutral"}">${k === "signal" ? "إشارة" : "مكاتبة"}</span></td>
+          <td><strong>${esc(p.number || "")}</strong></td>
+          <td>${esc(p.title || "")}</td>
+          <td>${esc(p.target || p.task_label || p.label || p.category || "—")}</td>
+          <td>${esc(p.deadline || (p.overdue ? "متأخر" : "—"))}</td>
+          <td><span class="badge ${isLate(p) ? "badge-danger" : "badge-warning"}">${esc(p.state_label || (isLate(p) ? "متأخر" : "قيد المتابعة"))}</span></td>
+          <td>
+            <div class="actions-row" style="flex-wrap:wrap">
+              ${rid ? `<button class="btn btn-sm btn-secondary fu-open-rec" data-kind="${k}" data-id="${rid}">📎 تفاصيل</button>` : ""}
+              ${rid && can("create") ? `<button class="btn btn-sm btn-ghost fu-reply-rec" data-kind="${k}" data-id="${rid}" data-num="${esc(p.number || "")}">↩ رد</button>` : ""}
+              ${pid && (respFlag ? can("complete_response") : can("complete_workflow")) ? `<button class="btn btn-sm btn-success complete-pres-btn" data-id="${pid}">${respFlag ? "✔ تم الرد" : "✔ تم العرض"}</button>` : ""}
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+
+    let bodyHtml = "";
+    const seg = fuState.seg;
+    if (["all", "response", "late_reply", "present", "unassigned"].includes(seg)) {
+      const list = seg === "response" ? respList : seg === "late_reply" ? lateList : seg === "present" ? presList : seg === "unassigned" ? unassList : pendFiltered;
+      bodyHtml += `
+        <div class="card">
+          <h3 style="margin-top:0">المهام والأعمال المعلّقة (${list.length})</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>المهمة / المستهدف</th><th>الموعد</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+              <tbody>${list.length ? renderRecRows(list) : `<tr><td colspan="7" class="empty-cell">لا توجد مهام معلّقة مطابقة 🎉</td></tr>`}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+    if (seg === "all" || seg === "dist") {
+      if (seg === "dist" || distFiltered.length) {
+        bodyHtml += `
+          <div class="card">
+            <div class="page-header" style="margin-bottom:8px">
+              <h3 style="margin:0">📬 التوزيعات الإلكترونية بانتظار التأكيد (${distFiltered.length})</h3>
+              <button type="button" id="btn-fu-go-dist" class="btn btn-secondary btn-sm">📬 فتح في التوزيعات الإلكترونية</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>المستلم</th><th>إجراء</th></tr></thead>
+                <tbody>
+                  ${distFiltered.length ? distFiltered.map((r) => `
+                    <tr>
+                      <td>${r.kind === "signal" ? "إشارة" : "مكاتبة"}</td>
+                      <td><strong>${esc(r.number)}</strong></td>
+                      <td>${esc(r.title)}</td>
+                      <td>${esc(r.target_name || "—")}</td>
+                      <td><button class="btn btn-sm btn-secondary fu-open-rec" data-kind="${esc(r.kind)}" data-id="${r.record_id}">تفاصيل</button></td>
+                    </tr>
+                  `).join("") : `<tr><td colspan="5" class="empty-cell">لا توجد توزيعات معلّقة.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+    }
+    if (seg === "all" || seg === "visits") {
+      if (seg === "visits" || visitsFiltered.length) {
+        bodyHtml += `
+          <div class="card">
+            <h3 style="margin-top:0">🏢 زيارات تحتاج تقريراً أو متابعة (${visitsFiltered.length})</h3>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>الشركة</th><th>الموضوع</th><th>من — إلى</th><th>الحالة</th><th>إجراء</th></tr></thead>
+                <tbody>
+                  ${visitsFiltered.length ? visitsFiltered.map((v) => `
+                    <tr>
+                      <td><strong>${esc(v.company || v.company_name || "—")}</strong></td>
+                      <td>${esc(v.subject || "—")}</td>
+                      <td>${esc(v.start_date)} — ${esc(v.end_date)}</td>
+                      <td><span class="badge ${v.state?.key === "needs_report" ? "badge-danger" : "badge-info"}">${esc(v.state?.label || "")}</span></td>
+                      <td><button class="btn btn-sm btn-secondary fu-open-visit" data-id="${v.id}">فتح الزيارة</button></td>
+                    </tr>
+                  `).join("") : `<tr><td colspan="5" class="empty-cell">لا توجد زيارات تحتاج متابعة.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+    }
+    if (seg === "all" || seg === "voyages") {
+      if (seg === "voyages" || voyagesFiltered.length) {
+        bodyHtml += `
+          <div class="card">
+            <h3 style="margin-top:0">⚓ طلعات إبحار تحتاج استكمالاً أو متابعة (${voyagesFiltered.length})</h3>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>الطلعة</th><th>الموضوع</th><th>الفترة</th><th>الحالة</th><th>إجراء</th></tr></thead>
+                <tbody>
+                  ${voyagesFiltered.length ? voyagesFiltered.map((v) => `
+                    <tr>
+                      <td><strong>${esc(v.name)}</strong></td>
+                      <td>${esc(v.topic || "—")}</td>
+                      <td>${esc(v.start_at)} — ${esc(v.end_at)}</td>
+                      <td><span class="badge ${v.state?.key === "needs_completion" ? "badge-danger" : "badge-info"}">${esc(v.state?.label || "")}</span></td>
+                      <td><button class="btn btn-sm btn-secondary fu-open-voyage" data-id="${v.id}">فتح الطلعة</button></td>
+                    </tr>
+                  `).join("") : `<tr><td colspan="5" class="empty-cell">لا توجد طلعات تحتاج متابعة.</td></tr>`}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }
+    }
+    if (seg === "done") {
+      bodyHtml = `
+        <div class="card">
+          <h3 style="margin-top:0">✅ المكتملة حديثاً (${doneFiltered.length})</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>التفاصيل</th><th>إجراء</th></tr></thead>
+              <tbody>
+                ${doneFiltered.slice(0, 80).map((d) => {
+                  const k = d.kind === "signal" ? "signal" : "correspondence";
+                  const rid = d.record_id || d.id;
+                  return `
+                    <tr>
+                      <td>${k === "signal" ? "إشارة" : "مكاتبة"}</td>
+                      <td><strong>${esc(d.number || "")}</strong></td>
+                      <td>${esc(d.title || "")}</td>
+                      <td>${esc(d.target || d.task_label || d.label || "مكتمل")}</td>
+                      <td>${rid ? `<button class="btn btn-sm btn-secondary fu-open-rec" data-kind="${k}" data-id="${rid}">تفاصيل</button>` : "—"}</td>
+                    </tr>
+                  `;
+                }).join("") || `<tr><td colspan="5" class="empty-cell">لا توجد عناصر مكتملة.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
     root.innerHTML = `
-      <div class="page-header">
-        <h2>مركز المتابعة <span class="badge badge-warning">${pending.length} معلّق</span></h2>
-        <div class="actions-row">
-          <button id="btn-fu-report-opts" class="btn btn-primary btn-sm">⚙️ تخصيص التقرير</button>
-          <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-html")}" target="_blank">🖨️ طباعة / حفظ PDF</a>
-          <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-word")}">📝 تصدير Word</a>
+      <div class="dash-header">
+        <div>
+          <h2 style="margin:0">مركز المتابعة <span class="badge badge-warning">${totalAll} معلّق</span></h2>
+          <div class="dash-sub">جميع الردود والعروض والتوزيعات والزيارات والطلعات التي تحتاج متابعة أو إنجاز</div>
+        </div>
+        <div class="actions-row" style="flex-wrap:wrap">
+          <button type="button" id="btn-fu-filters" class="btn btn-secondary btn-sm">🔎 فلاتر</button>
+          <button type="button" id="btn-fu-refresh" class="btn btn-secondary btn-sm">تحديث</button>
+          <button type="button" id="btn-fu-report-opts" class="btn btn-success btn-sm">🖨 تقرير المتابعة</button>
+          <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-word")}">📝 Word</a>
         </div>
       </div>
 
-      <div class="card">
-        <h3>الأعمال المعلّقة (${pending.length})</h3>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>المهمة / المستهدف</th><th>الموعد / التأخير</th><th>الحالة</th><th>إجراءات</th></tr>
-            </thead>
-            <tbody>
-              ${pending.length ? pending.map((p) => {
-                const k = p.kind === "signal" ? "signal" : "correspondence";
-                const rid = p.record_id || p.id;
-                const pid = p.presentation_id || p.pid;
-                return `
-                  <tr>
-                    <td>${esc(k === "signal" ? "إشارة" : "مكاتبة")}</td>
-                    <td><strong>${esc(p.number || "")}</strong></td>
-                    <td>${esc(p.title || "")}</td>
-                    <td>${esc(p.target || p.task_label || p.label || p.category || "—")}</td>
-                    <td>${esc(p.deadline || p.overdue || "—")}</td>
-                    <td><span class="badge ${p.state === "overdue" || p.overdue ? "badge-danger" : "badge-warning"}">${esc(p.state_label || (p.overdue ? "متأخر" : "قيد المتابعة"))}</span></td>
-                    <td>
-                      <div class="actions-row">
-                        ${rid ? `<button class="btn btn-sm btn-secondary fu-open-rec" data-kind="${k}" data-id="${rid}">تفاصيل</button>` : ""}
-                        ${rid && can("create") ? `<button class="btn btn-sm btn-ghost fu-reply-rec" data-kind="${k}" data-id="${rid}" data-num="${esc(p.number || "")}">↩️ رد</button>` : ""}
-                        ${pid && can("complete_response") ? `<button class="btn btn-sm btn-success complete-pres-btn" data-id="${pid}">✔ إنجاز</button>` : ""}
-                      </div>
-                    </td>
-                  </tr>
-                `;
-              }).join("") : `<tr><td colspan="7" class="empty-cell">لا توجد مهام معلّقة 🎉</td></tr>`}
-            </tbody>
-          </table>
-        </div>
+      <div class="dash-seg-bar" role="tablist">
+        ${SEGS.map(([k, lbl]) => `<button type="button" class="dash-seg-btn fu-seg-btn ${seg === k ? "active" : ""}" data-seg="${k}">${lbl}</button>`).join("")}
       </div>
 
-      <div class="card">
-        <h3>المكتملة حديثاً (${done.length})</h3>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>التفاصيل</th><th>إجراء</th></tr></thead>
-            <tbody>
-              ${done.slice(0, 50).map((d) => {
-                const k = d.kind === "signal" ? "signal" : "correspondence";
-                const rid = d.record_id || d.id;
-                return `
-                  <tr>
-                    <td>${esc(k === "signal" ? "إشارة" : "مكاتبة")}</td>
-                    <td><strong>${esc(d.number || "")}</strong></td>
-                    <td>${esc(d.title || "")}</td>
-                    <td>${esc(d.target || d.task_label || d.label || "مكتمل")}</td>
-                    <td>${rid ? `<button class="btn btn-sm btn-secondary fu-open-rec" data-kind="${k}" data-id="${rid}">تفاصيل</button>` : "—"}</td>
-                  </tr>
-                `;
-              }).join("") || `<tr><td colspan="5" class="empty-cell">لا توجد عناصر.</td></tr>`}
-            </tbody>
-          </table>
+      <form id="fu-filter-form" class="adv-filters ${fuState.showFilters ? "" : "hidden"}">
+        <label class="field"><span>بحث نصي</span><input type="search" name="text" value="${esc(fuState.text)}" placeholder="رقم / عنوان / مستهدف..." /></label>
+        <label class="field"><span>النوع</span>
+          <select name="kind">
+            <option value="">الكل (مكاتبات وإشارات)</option>
+            <option value="correspondence" ${fuState.kind === "correspondence" ? "selected" : ""}>المكاتبات فقط</option>
+            <option value="signal" ${fuState.kind === "signal" ? "selected" : ""}>الإشارات فقط</option>
+          </select>
+        </label>
+        <div class="actions-row" style="align-self:end">
+          <button type="submit" class="btn btn-primary btn-sm">تطبيق</button>
+          <button type="button" id="btn-fu-f-reset" class="btn btn-ghost btn-sm">مسح</button>
         </div>
-      </div>
+      </form>
+
+      ${bodyHtml}
     `;
 
+    $$(".fu-seg-btn", root).forEach((b) => b.addEventListener("click", () => {
+      fuState.seg = b.dataset.seg;
+      renderFollowup(root);
+    }));
+    $("#btn-fu-filters", root).addEventListener("click", () => {
+      fuState.showFilters = !fuState.showFilters;
+      $("#fu-filter-form", root).classList.toggle("hidden", !fuState.showFilters);
+    });
+    $("#btn-fu-refresh", root).addEventListener("click", () => renderFollowup(root));
+    $("#fu-filter-form", root).addEventListener("submit", (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      fuState.text = String(fd.get("text") || "").trim();
+      fuState.kind = String(fd.get("kind") || "");
+      renderFollowup(root);
+    });
+    $("#btn-fu-f-reset", root).addEventListener("click", () => {
+      fuState.text = ""; fuState.kind = "";
+      renderFollowup(root);
+    });
+    $("#btn-fu-go-dist", root)?.addEventListener("click", () => { distFilter.status = "pending"; loadView("distribution"); });
     $("#btn-fu-report-opts", root).addEventListener("click", openFollowReportDialog);
     $$(".fu-open-rec", root).forEach((b) => b.addEventListener("click", () => openRecordDetails(b.dataset.kind, Number(b.dataset.id), () => renderFollowup(root))));
     $$(".fu-reply-rec", root).forEach((b) => b.addEventListener("click", () => openCreateReplyModal(b.dataset.kind, Number(b.dataset.id), b.dataset.num, () => renderFollowup(root))));
+    $$(".fu-open-visit", root).forEach((b) => b.addEventListener("click", () => openVisitDetails(Number(b.dataset.id), () => renderFollowup(root))));
+    $$(".fu-open-voyage", root).forEach((b) => b.addEventListener("click", () => openVoyageDetails(Number(b.dataset.id), () => renderFollowup(root))));
 
     $$(".complete-pres-btn", root).forEach((b) => b.addEventListener("click", () => {
       openModal("إنجاز المهمة", `
@@ -2778,8 +3011,8 @@
     }));
   }
 
-  // ---------------------------------------------------------------- 5. Visits
-  const visitFilter = { text: "", company_id: "", visit_type_id: "", report: "", date_from: "", date_to: "" };
+  // ---------------------------------------------------------------- 5. Visits (Desktop VisitsPage Parity)
+  const visitFilter = { seg: "all", showFilters: false, text: "", company_id: "", visit_type_id: "", report: "", date_from: "", date_to: "" };
 
   async function renderVisits(root) {
     const p = new URLSearchParams();
@@ -2795,32 +3028,73 @@
       api("/api/lookups/company?active_only=true"),
       api("/api/lookups/visit_type?active_only=true"),
     ]);
-    const rows = data.rows || [];
+    const allRows = data.rows || [];
+    const matchSeg = (v, s) => {
+      const k = v.state?.key || "";
+      if (s === "upcoming") return k === "upcoming";
+      if (s === "ongoing") return k === "ongoing" || k === "today";
+      if (s === "needs_report") return k === "needs_report";
+      if (s === "completed") return k === "completed";
+      if (s === "followup") return k === "needs_report" || k === "ongoing" || k === "today";
+      return true;
+    };
+    const seg = visitFilter.seg || "all";
+    const rows = allRows.filter((v) => matchSeg(v, seg));
+    const cnt = (s) => allRows.filter((v) => matchSeg(v, s)).length;
+
+    const VSEGS = [
+      ["all", `📋 الكل (${allRows.length})`],
+      ["upcoming", `📅 قادمة (${cnt("upcoming")})`],
+      ["ongoing", `🛠 جارية (${cnt("ongoing")})`],
+      ["needs_report", `⚠ تحتاج تقريراً (${cnt("needs_report")})`],
+      ["completed", `✅ مكتملة (${cnt("completed")})`],
+      ["followup", `🔔 تحتاج متابعة (${cnt("followup")})`],
+    ];
+
     root.innerHTML = `
-      <div class="page-header">
-        <h2>الزيارات <span class="badge badge-neutral">${rows.length}</span></h2>
-        ${can("create") ? `<button id="btn-add-visit" class="btn btn-primary">+ إضافة زيارة</button>` : ""}
+      <div class="dash-header">
+        <div>
+          <h2 style="margin:0">الزيارات <span class="badge badge-neutral">${rows.length}</span></h2>
+          <div class="dash-sub">متابعة الزيارات القادمة والجارية وتقارير النجاح المرتبطة بها</div>
+        </div>
+        <div class="actions-row" style="flex-wrap:wrap">
+          <button type="button" id="btn-visit-filters" class="btn btn-secondary btn-sm">🔎 فلاتر</button>
+          <button type="button" id="btn-visit-refresh" class="btn btn-secondary btn-sm">تحديث</button>
+          ${can("create") ? `<button id="btn-add-visit" class="btn btn-success btn-sm">➕ زيارة جديدة</button>` : ""}
+        </div>
       </div>
 
-      <form id="visit-filter-form" class="filter-bar">
-        <input type="search" name="text" value="${esc(visitFilter.text)}" placeholder="بحث بالشركة أو الملاحظات..." />
-        <select name="company_id">
-          <option value="">كل الشركات</option>
-          ${(companies.rows || []).map((c) => `<option value="${c.id}" ${String(visitFilter.company_id) === String(c.id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
-        </select>
-        <select name="visit_type_id">
-          <option value="">كل الأنواع</option>
-          ${(types.rows || []).map((t) => `<option value="${t.id}" ${String(visitFilter.visit_type_id) === String(t.id) ? "selected" : ""}>${esc(t.name)}</option>`).join("")}
-        </select>
-        <select name="report">
-          <option value="">حالة التقرير (الكل)</option>
-          <option value="missing" ${visitFilter.report === "missing" ? "selected" : ""}>بدون تقرير نجاح</option>
-          <option value="has" ${visitFilter.report === "has" ? "selected" : ""}>لها تقرير نجاح</option>
-        </select>
-        <input type="date" name="date_from" value="${esc(visitFilter.date_from)}" title="من تاريخ" />
-        <input type="date" name="date_to" value="${esc(visitFilter.date_to)}" title="إلى تاريخ" />
-        <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
-        <button type="button" id="btn-visit-reset" class="btn btn-ghost btn-sm">مسح</button>
+      <div class="dash-seg-bar" role="tablist">
+        ${VSEGS.map(([k, lbl]) => `<button type="button" class="dash-seg-btn visit-seg-btn ${seg === k ? "active" : ""}" data-seg="${k}">${lbl}</button>`).join("")}
+      </div>
+
+      <form id="visit-filter-form" class="adv-filters ${visitFilter.showFilters ? "" : "hidden"}">
+        <label class="field"><span>بحث</span><input type="search" name="text" value="${esc(visitFilter.text)}" placeholder="الشركة أو الموضوع..." /></label>
+        <label class="field"><span>الشركة</span>
+          <select name="company_id">
+            <option value="">كل الشركات</option>
+            ${(companies.rows || []).map((c) => `<option value="${c.id}" ${String(visitFilter.company_id) === String(c.id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+          </select>
+        </label>
+        <label class="field"><span>نوع الزيارة</span>
+          <select name="visit_type_id">
+            <option value="">كل الأنواع</option>
+            ${(types.rows || []).map((t) => `<option value="${t.id}" ${String(visitFilter.visit_type_id) === String(t.id) ? "selected" : ""}>${esc(t.name)}</option>`).join("")}
+          </select>
+        </label>
+        <label class="field"><span>حالة التقرير</span>
+          <select name="report">
+            <option value="">الكل</option>
+            <option value="missing" ${visitFilter.report === "missing" ? "selected" : ""}>بدون تقرير نجاح</option>
+            <option value="has" ${visitFilter.report === "has" ? "selected" : ""}>لها تقرير نجاح</option>
+          </select>
+        </label>
+        <label class="field"><span>من تاريخ</span><input type="date" name="date_from" value="${esc(visitFilter.date_from)}" /></label>
+        <label class="field"><span>إلى تاريخ</span><input type="date" name="date_to" value="${esc(visitFilter.date_to)}" /></label>
+        <div class="actions-row" style="align-self:end">
+          <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
+          <button type="button" id="btn-visit-reset" class="btn btn-ghost btn-sm">مسح الفلاتر</button>
+        </div>
       </form>
 
       <div class="table-wrap">
@@ -2844,8 +3118,8 @@
                 <td>
                   <div class="actions-row">
                     <button class="btn btn-sm btn-secondary view-visit-btn" data-id="${v.id}">تفاصيل</button>
-                    ${can("edit") ? `<button class="btn btn-sm btn-ghost edit-visit-btn" data-id="${v.id}">تعديل</button>` : ""}
-                    ${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-visit-btn" data-id="${v.id}">حذف</button>` : ""}
+                    ${can("edit") ? `<button class="btn btn-sm btn-ghost edit-visit-btn" data-id="${v.id}">✏ تعديل</button>` : ""}
+                    ${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-visit-btn" data-id="${v.id}">🗑 حذف</button>` : ""}
                   </div>
                 </td>
               </tr>
@@ -2854,6 +3128,16 @@
         </table>
       </div>
     `;
+
+    $$(".visit-seg-btn", root).forEach((b) => b.addEventListener("click", () => {
+      visitFilter.seg = b.dataset.seg;
+      renderVisits(root);
+    }));
+    $("#btn-visit-filters", root).addEventListener("click", () => {
+      visitFilter.showFilters = !visitFilter.showFilters;
+      $("#visit-filter-form", root).classList.toggle("hidden", !visitFilter.showFilters);
+    });
+    $("#btn-visit-refresh", root).addEventListener("click", () => renderVisits(root));
 
     $("#visit-filter-form", root).addEventListener("submit", (e) => {
       e.preventDefault();
@@ -2867,7 +3151,7 @@
       renderVisits(root);
     });
     $("#btn-visit-reset", root).addEventListener("click", () => {
-      Object.assign(visitFilter, { text: "", company_id: "", visit_type_id: "", report: "", date_from: "", date_to: "" });
+      Object.assign(visitFilter, { seg: "all", text: "", company_id: "", visit_type_id: "", report: "", date_from: "", date_to: "" });
       renderVisits(root);
     });
     const addBtn = $("#btn-add-visit", root);
@@ -3233,48 +3517,64 @@
     }
     const p = new URLSearchParams();
     if (voyageState.text) p.set("text", voyageState.text);
-    if (voyageState.state) p.set("state", voyageState.state);
     if (voyageState.category_id) p.set("category_id", voyageState.category_id);
 
     const [data, cats] = await Promise.all([
       api(`/api/voyages?${p.toString()}`),
       api("/api/lookups/voyage_category?active_only=true"),
     ]);
-    const rows = data.rows || [];
+    const allRows = data.rows || [];
+    const curState = voyageState.state || "";
+    const rows = curState ? allRows.filter((v) => v.state?.key === curState) : allRows;
     const sum = data.summary || {};
+    const cnt = (k) => allRows.filter((v) => v.state?.key === k).length;
+
+    const YSEGS = [
+      ["", `📋 الكل (${allRows.length})`],
+      ["upcoming", `📅 الطلعات القادمة (${cnt("upcoming")})`],
+      ["ongoing", `🛠 الطلعات الجارية (${cnt("ongoing")})`],
+      ["completed", `✅ الطلعات المكتملة (${cnt("completed")})`],
+      ["needs_completion", `⚠ الطلعات التي تحتاج استكمالاً (${cnt("needs_completion")})`],
+    ];
 
     root.innerHTML = `
-      <div class="page-header">
-        <h2>طلعات الإبحار <span class="badge badge-neutral">${sum.count ?? rows.length} طلعة</span></h2>
-        <div class="actions-row">
+      <div class="dash-header">
+        <div>
+          <h2 style="margin:0">طلعات الإبحار <span class="badge badge-neutral">${sum.count ?? allRows.length} طلعة</span></h2>
+          <div class="dash-sub">سجل طلعات الإبحار وساعات البحر والأميال البحرية والطاقم المشارك</div>
+        </div>
+        <div class="actions-row" style="flex-wrap:wrap">
           <button id="tab-voy-list" class="btn btn-primary btn-sm">⚓ الطلعات</button>
           <button id="tab-voy-stats" class="btn btn-secondary btn-sm">📊 الإحصاءات</button>
-          ${can("create") ? `<button id="btn-add-voyage" class="btn btn-primary btn-sm">+ إضافة طلعة</button>` : ""}
+          <button type="button" id="btn-voy-filters" class="btn btn-secondary btn-sm">🔎 فلاتر</button>
+          <button type="button" id="btn-voy-refresh" class="btn btn-secondary btn-sm">تحديث</button>
+          ${can("create") ? `<button id="btn-add-voyage" class="btn btn-success btn-sm">➕ إضافة طلعة</button>` : ""}
           <button id="btn-crew-report-dlg" class="btn btn-secondary btn-sm">📝 تقارير الطاقم</button>
         </div>
       </div>
 
       <div class="gauge-grid">
-        ${renderOdometerGauge("عدد الطلعات", sum.count ?? rows.length, "طلعة", Math.max(20, (sum.count ?? rows.length) * 1.25), "#2563eb")}
+        ${renderOdometerGauge("عدد الطلعات", sum.count ?? allRows.length, "طلعة", Math.max(20, (sum.count ?? allRows.length) * 1.25), "#2563eb")}
         ${renderOdometerGauge("إجمالي ساعات الإبحار", sum.hours ?? 0, "ساعة", Math.max(100, (sum.hours ?? 0) * 1.25), "#059669")}
         ${renderOdometerGauge("إجمالي الأميال البحرية", sum.miles ?? 0, "ميل بحري", Math.max(500, (sum.miles ?? 0) * 1.25), "#d97706")}
       </div>
 
-      <form id="voy-filter-form" class="filter-bar">
-        <input type="search" name="text" value="${esc(voyageState.text)}" placeholder="بحث بالاسم أو الموضوع أو رقم البند..." />
-        <select name="category_id">
-          <option value="">كل البنود</option>
-          ${(cats.rows || []).map((c) => `<option value="${c.id}" ${String(voyageState.category_id) === String(c.id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
-        </select>
-        <select name="state">
-          <option value="">كل الحالات</option>
-          <option value="ongoing" ${voyageState.state === "ongoing" ? "selected" : ""}>جارية الآن</option>
-          <option value="upcoming" ${voyageState.state === "upcoming" ? "selected" : ""}>قادمة</option>
-          <option value="needs_completion" ${voyageState.state === "needs_completion" ? "selected" : ""}>تحتاج استكمال</option>
-          <option value="completed" ${voyageState.state === "completed" ? "selected" : ""}>مكتملة</option>
-        </select>
-        <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
-        <button type="button" id="btn-voy-reset" class="btn btn-ghost btn-sm">مسح</button>
+      <div class="dash-seg-bar" role="tablist">
+        ${YSEGS.map(([k, lbl]) => `<button type="button" class="dash-seg-btn voy-seg-btn ${curState === k ? "active" : ""}" data-state="${k}">${lbl}</button>`).join("")}
+      </div>
+
+      <form id="voy-filter-form" class="adv-filters ${voyageState.showFilters ? "" : "hidden"}">
+        <label class="field"><span>بحث نصي</span><input type="search" name="text" value="${esc(voyageState.text)}" placeholder="الاسم أو الموضوع أو رقم البند..." /></label>
+        <label class="field"><span>البند</span>
+          <select name="category_id">
+            <option value="">كل البنود</option>
+            ${(cats.rows || []).map((c) => `<option value="${c.id}" ${String(voyageState.category_id) === String(c.id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+          </select>
+        </label>
+        <div class="actions-row" style="align-self:end">
+          <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
+          <button type="button" id="btn-voy-reset" class="btn btn-ghost btn-sm">مسح الفلاتر</button>
+        </div>
       </form>
 
       <div class="table-wrap">
@@ -3304,6 +3604,15 @@
       </div>
     `;
 
+    $$(".voy-seg-btn", root).forEach((b) => b.addEventListener("click", () => {
+      voyageState.state = b.dataset.state || "";
+      renderVoyages(root);
+    }));
+    $("#btn-voy-filters", root).addEventListener("click", () => {
+      voyageState.showFilters = !voyageState.showFilters;
+      $("#voy-filter-form", root).classList.toggle("hidden", !voyageState.showFilters);
+    });
+    $("#btn-voy-refresh", root).addEventListener("click", () => renderVoyages(root));
     $("#tab-voy-stats", root).addEventListener("click", () => { voyageState.tab = "stats"; renderVoyages(root); });
     $("#btn-crew-report-dlg", root).addEventListener("click", () => openCrewReportDialog(rows));
     $("#voy-filter-form", root).addEventListener("submit", (e) => {
@@ -3311,7 +3620,6 @@
       const fd = new FormData(e.target);
       voyageState.text = String(fd.get("text") || "").trim();
       voyageState.category_id = String(fd.get("category_id") || "");
-      voyageState.state = String(fd.get("state") || "");
       renderVoyages(root);
     });
     $("#btn-voy-reset", root).addEventListener("click", () => {
@@ -4014,44 +4322,171 @@
     }));
   }
 
-  // ---------------------------------------------------------------- 8. Admin (Users, Audit, Backup)
+  // ---------------------------------------------------------------- 8. Backup, Users & Audit (Desktop Separate Pages)
   const auditFilter = { text: "", date_from: "", date_to: "" };
 
-  async function renderAdmin(root) {
-    const ap = new URLSearchParams({ limit: "200" });
-    if (auditFilter.text) ap.set("text", auditFilter.text);
-    if (auditFilter.date_from) ap.set("date_from", auditFilter.date_from);
-    if (auditFilter.date_to) ap.set("date_to", auditFilter.date_to);
-
-    const [usersData, auditData, lks, bakInfo] = await Promise.all([
-      api("/api/users"),
-      api(`/api/audit?${ap.toString()}`),
-      loadRecordLookups(),
-      api("/api/backup/info").catch(() => null),
-    ]);
-    const perMap = Object.fromEntries(lks.persons.map((p) => [p.id, p.label || p.name]));
-    const brMap = Object.fromEntries(lks.branches.map((b) => [b.id, b.name]));
+  async function renderBackupPage(root) {
+    const bakInfo = await api("/api/backup/info").catch(() => null);
     const paths = bakInfo?.paths || {};
     const sessions = bakInfo?.active_sessions || [];
+    const bstat = bakInfo?.backup_status || {};
 
     root.innerHTML = `
-      <div class="page-header">
-        <h2>الإدارة والنسخ الاحتياطي</h2>
-        <div class="actions-row" style="flex-wrap:wrap">
-          <button id="btn-new-user" class="btn btn-primary btn-sm">+ مستخدم جديد</button>
-          <label class="check-field" style="font-size:12px"><input type="checkbox" id="chk-bak-files" checked /> تضمين المرفقات</label>
-          <input type="password" id="inp-bak-pass" placeholder="كلمة تشفير النسخة (اختياري AES-256)" style="width:210px;padding:5px 8px;font-size:12px" autocomplete="new-password" />
-          <button id="btn-quick-backup" class="btn btn-secondary btn-sm">💾 تنزيل نسخة احتياطية</button>
-          <button id="btn-weekly-backup" class="btn btn-secondary btn-sm">📅 أخذ نسخة أسبوعية الآن</button>
-          <label class="btn btn-danger-outline btn-sm" style="cursor:pointer">
-            ♻️ فحص واستعادة نسخة (ZIP / CSBAK)
-            <input id="input-restore-zip" type="file" accept=".zip,.csbak" class="hidden" />
-          </label>
+      <div class="dash-header">
+        <div>
+          <h2 style="margin:0">النسخ الاحتياطي والاستعادة</h2>
+          <div class="dash-sub">إنشاء نسخة احتياطية سريعة أو مشفّرة (AES-256)، أخذ نسخة أسبوعية، أو استعادة نسخة سابقة</div>
+        </div>
+        <div class="actions-row">
+          <button type="button" id="btn-bak-refresh" class="btn btn-secondary btn-sm">تحديث</button>
         </div>
       </div>
 
       <div class="card">
-        <h3>المستخدمون (${usersData.rows.length})</h3>
+        <h3 style="margin-top:0">💾 أخذ نسخة احتياطية</h3>
+        <div class="form-stack">
+          <div class="actions-row" style="flex-wrap:wrap">
+            <label class="check-field" style="font-size:13px"><input type="checkbox" id="chk-bak-files" checked /> تضمين المرفقات</label>
+            <input type="password" id="inp-bak-pass" placeholder="كلمة تشفير النسخة (اختياري AES-256)" style="width:240px;padding:6px 10px;font-size:13px" autocomplete="new-password" />
+            <button id="btn-quick-backup" class="btn btn-primary btn-sm">💾 حفظ وتنزيل نسخة احتياطية</button>
+            <button id="btn-weekly-backup" class="btn btn-secondary btn-sm">📅 أخذ نسخة أسبوعية الآن</button>
+          </div>
+          ${bstat.last_backup ? `<div class="muted" style="font-size:12px">آخر نسخة احتياطية مسجلة: <strong>${esc(bstat.last_backup)}</strong></div>` : ""}
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin-top:0">♻️ استعادة من ملف نسخة احتياطية</h3>
+        <p class="muted" style="font-size:13px;margin-top:0">يتم فحص سلامة النسخة وعرض محتوياتها (عدد المكاتبات والإشارات والمستخدمين) قبل الاستعادة.</p>
+        <label class="btn btn-danger-outline btn-sm" style="cursor:pointer">
+          ⟲ فحص واستعادة نسخة احتياطية (ZIP / CSBAK)
+          <input id="input-restore-zip" type="file" accept=".zip,.csbak" class="hidden" />
+        </label>
+      </div>
+
+      ${bakInfo ? `
+        <div class="card">
+          <h3 style="margin-top:0">📂 مسارات التخزين والمتصلون الآن <span class="badge badge-info">جلسات الويب النشطة: ${esc(bakInfo.active_web_sessions ?? 1)}</span></h3>
+          <div class="form-grid" style="font-size:12px;margin-bottom:10px">
+            <div><span class="muted">قاعدة البيانات:</span> <code style="word-break:break-all">${esc(paths.database || "")}</code></div>
+            <div><span class="muted">المرفقات:</span> <code style="word-break:break-all">${esc(paths.attachments || "")}</code></div>
+            <div><span class="muted">النسخ الاحتياطية:</span> <code style="word-break:break-all">${esc(paths.backups || "")}</code></div>
+            <div><span class="muted">التصديرات:</span> <code style="word-break:break-all">${esc(paths.exports || "")}</code></div>
+          </div>
+          ${sessions.length ? `
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>المستخدم (سطح المكتب)</th><th>الجهاز</th><th>بدأ في</th><th>آخر نشاط</th></tr></thead>
+                <tbody>
+                  ${sessions.map((s) => `<tr><td>${esc(s.username)}</td><td>${esc(s.machine)}</td><td>${esc(s.started_at)}</td><td>${esc(s.last_seen)}</td></tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          ` : `<div class="muted" style="font-size:12px">لا توجد جلسات سطح مكتب نشطة حالياً.</div>`}
+        </div>
+      ` : ""}
+    `;
+
+    $("#btn-bak-refresh", root).addEventListener("click", () => renderBackupPage(root));
+    $("#btn-weekly-backup", root)?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/backup/weekly-now", { method: "POST" });
+        toast(`تم حفظ النسخة الأسبوعية بنجاح${res.filename ? `: ${res.filename}` : ""}.`, "success");
+        renderBackupPage(root);
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+
+    $("#btn-quick-backup", root).addEventListener("click", async () => {
+      try {
+        const inc = $("#chk-bak-files", root)?.checked !== false;
+        const bakPass = String($("#inp-bak-pass", root)?.value || "").trim();
+        if (bakPass && bakPass.length < 8) {
+          toast("كلمة مرور تشفير النسخة يجب ألا تقل عن 8 أحرف.", "error");
+          return;
+        }
+        const tok = getToken();
+        const headers = {};
+        if (tok) headers["X-Session-Token"] = tok;
+        if (bakPass) headers["X-Backup-Password"] = bakPass;
+        const res = await fetch(`/api/backup/quick?include_files=${inc ? "true" : "false"}`, { method: "POST", credentials: "same-origin", headers });
+        if (!res.ok) {
+          let errMsg = "تعذّر إنشاء النسخة الاحتياطية.";
+          try { const j = await res.json(); if (j?.detail) errMsg = j.detail; } catch {}
+          throw new Error(errMsg);
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `backup_${new Date().toISOString().slice(0, 10)}.${bakPass ? "csbak" : "zip"}`;
+        a.click();
+        URL.revokeObjectURL(url);
+        if ($("#inp-bak-pass", root)) $("#inp-bak-pass", root).value = "";
+        toast(bakPass ? "تم تنزيل النسخة الاحتياطية المشفّرة (AES-256)." : "تم تنزيل النسخة الاحتياطية.", "success");
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+
+    $("#input-restore-zip", root).addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        let bakPass = "";
+        const inspectWith = async (pwd) => {
+          const inspectFd = new FormData();
+          inspectFd.append("file", file);
+          if (pwd) inspectFd.append("password", pwd);
+          return api("/api/backup/inspect", { method: "POST", body: inspectFd });
+        };
+        let info = await inspectWith("");
+        if (info.requires_password) {
+          bakPass = window.prompt("هذه النسخة الاحتياطية مشفّرة (AES-256). أدخل كلمة مرور فك التشفير:") || "";
+          if (!bakPass) { e.target.value = ""; return; }
+          info = await inspectWith(bakPass);
+        }
+        const recs = info.records || {};
+        const encTag = info.encrypted ? " • 🔒 مشفّرة AES-256" : "";
+        const summary = `ملف النسخة سليم (${file.name}${encTag}).\nإصدار القاعدة: ${info.schema_version ?? "—"} • مكاتبات: ${recs.correspondence ?? 0} • إشارات: ${recs.signals ?? 0} • مستخدمون: ${recs.users ?? 0} • مرفقات مضمّنة: ${info.includes_files ? "نعم" : "لا"}.\nتحذير: الاستعادة ستستبدل البيانات الحالية بالكامل. هل تريد المتابعة؟`;
+        if (!(await confirmAction(summary))) { e.target.value = ""; return; }
+        const fd = new FormData();
+        fd.append("file", file);
+        if (bakPass) fd.append("password", bakPass);
+        await api("/api/backup/restore", { method: "POST", body: fd });
+        toast("تمت استعادة النسخة الاحتياطية بنجاح.", "success");
+        await bootstrap();
+      } catch (ex) {
+        toast(ex.message, "error");
+        e.target.value = "";
+      }
+    });
+  }
+
+  async function renderUsersPage(root) {
+    const [usersData, lks] = await Promise.all([
+      api("/api/users"),
+      loadRecordLookups(),
+    ]);
+    const perMap = Object.fromEntries(lks.persons.map((p) => [p.id, p.label || p.name]));
+    const brMap = Object.fromEntries(lks.branches.map((b) => [b.id, b.name]));
+    let curFontSize = "14";
+    let curFontFam = '"Cairo", "Segoe UI", Tahoma, Arial, sans-serif';
+    try {
+      curFontSize = localStorage.getItem("cs_font_size") || "14";
+      curFontFam = localStorage.getItem("cs_font_family") || curFontFam;
+    } catch (_) {}
+
+    root.innerHTML = `
+      <div class="dash-header">
+        <div>
+          <h2 style="margin:0">المستخدمون <span class="badge badge-info">${usersData.rows.length}</span></h2>
+          <div class="dash-sub">إدارة حسابات المستخدمين والأدوار وربط كل حساب بشخص أو فرع وتعيين حساب القائد</div>
+        </div>
+        <div class="actions-row">
+          <button id="btn-users-refresh" class="btn btn-secondary btn-sm">تحديث</button>
+          <button id="btn-new-user" class="btn btn-success btn-sm">➕ إضافة مستخدم</button>
+        </div>
+      </div>
+
+      <div class="card">
         <div class="table-wrap">
           <table>
             <thead><tr><th>المستخدم</th><th>الاسم الكامل</th><th>الدور</th><th>الربط (الشخص / الفرع)</th><th>الحالة</th><th>إجراءات</th></tr></thead>
@@ -4080,62 +4515,40 @@
         </div>
       </div>
 
-      ${bakInfo ? `
-        <div class="card">
-          <h3>مسارات التخزين والمتصلون الآن <span class="badge badge-info">جلسات الويب النشطة: ${esc(bakInfo.active_web_sessions ?? 1)}</span></h3>
-          <div class="form-grid" style="font-size:12px;margin-bottom:10px">
-            <div><span class="muted">قاعدة البيانات:</span> <code style="word-break:break-all">${esc(paths.database || "")}</code></div>
-            <div><span class="muted">المرفقات:</span> <code style="word-break:break-all">${esc(paths.attachments || "")}</code></div>
-            <div><span class="muted">النسخ الاحتياطية:</span> <code style="word-break:break-all">${esc(paths.backups || "")}</code></div>
-            <div><span class="muted">التصديرات:</span> <code style="word-break:break-all">${esc(paths.exports || "")}</code></div>
-          </div>
-          ${sessions.length ? `
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>المستخدم (سطح المكتب)</th><th>الجهاز</th><th>بدأ في</th><th>آخر نشاط</th></tr></thead>
-                <tbody>
-                  ${sessions.map((s) => `<tr><td>${esc(s.username)}</td><td>${esc(s.machine)}</td><td>${esc(s.started_at)}</td><td>${esc(s.last_seen)}</td></tr>`).join("")}
-                </tbody>
-              </table>
-            </div>
-          ` : `<div class="muted" style="font-size:12px">لا توجد جلسات سطح مكتب نشطة حالياً.</div>`}
-        </div>
-      ` : ""}
-
       <div class="card">
-        <div class="page-header" style="margin-bottom:10px">
-          <h3 style="margin:0">سجل العمليات (${auditData.rows.length})</h3>
-          <div class="actions-row">
-            ${can("view_audit") ? `<button id="btn-audit-verify" class="btn btn-secondary btn-sm">🛡️ التحقق من سلامة السجل</button>` : ""}
-            ${can("view_audit") ? `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/audit/export-excel?${ap.toString()}`)}">📊 تصدير سجل التدقيق (Excel)</a>` : ""}
-          </div>
-        </div>
-        <div id="audit-verify-result"></div>
-        <form id="audit-filter-form" class="filter-bar">
-          <input type="search" name="text" value="${esc(auditFilter.text)}" placeholder="بحث بالمستخدم أو الإجراء أو التفاصيل..." />
-          <input type="date" name="date_from" value="${esc(auditFilter.date_from)}" title="من تاريخ" />
-          <input type="date" name="date_to" value="${esc(auditFilter.date_to)}" title="إلى تاريخ" />
-          <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
-          <button type="button" id="btn-audit-reset" class="btn btn-ghost btn-sm">مسح</button>
+        <h3 style="margin-top:0">🔤 إعدادات الخط وحجم العرض</h3>
+        <form id="inline-font-form" class="actions-row" style="flex-wrap:wrap;gap:12px">
+          <label class="field" style="min-width:180px">
+            <span>حجم الخط: <strong id="inl-font-val">${esc(curFontSize)}</strong>px</span>
+            <input type="range" name="font_size" id="inl-font-range" min="11" max="20" step="1" value="${esc(curFontSize)}" />
+          </label>
+          <label class="field" style="min-width:200px">
+            <span>نوع الخط</span>
+            <select name="font_family">
+              <option value='"Cairo", "Segoe UI", Tahoma, Arial, sans-serif' ${curFontFam.includes("Cairo") ? "selected" : ""}>Cairo / الافتراضي</option>
+              <option value='Tahoma, Arial, sans-serif' ${curFontFam.startsWith("Tahoma") ? "selected" : ""}>Tahoma (كلاسيكي)</option>
+              <option value='"Segoe UI", Arial, sans-serif' ${curFontFam.startsWith('"Segoe UI"') ? "selected" : ""}>Segoe UI</option>
+              <option value='Arial, sans-serif' ${curFontFam.startsWith("Arial") ? "selected" : ""}>Arial</option>
+            </select>
+          </label>
+          <button type="submit" class="btn btn-success btn-sm" style="align-self:end">✔ حفظ وتطبيق الخط</button>
         </form>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>الوقت</th><th>المستخدم</th><th>الإجراء</th><th>النوع</th><th>التفاصيل</th></tr></thead>
-            <tbody>
-              ${auditData.rows.length ? auditData.rows.map((a) => `
-                <tr>
-                  <td>${esc(a.timestamp)}</td>
-                  <td>${esc(a.username)}</td>
-                  <td><span class="badge badge-neutral">${esc(a.action)}</span></td>
-                  <td>${esc(a.entity)} #${esc(a.entity_id ?? "")}</td>
-                  <td style="max-width:360px;overflow:hidden;text-overflow:ellipsis">${esc(a.details)}</td>
-                </tr>
-              `).join("") : `<tr><td colspan="5" class="empty-cell">لا توجد سجلات مطابقة.</td></tr>`}
-            </tbody>
-          </table>
-        </div>
       </div>
     `;
+
+    $("#btn-users-refresh", root).addEventListener("click", () => renderUsersPage(root));
+    const inlRng = $("#inl-font-range", root);
+    inlRng?.addEventListener("input", () => { $("#inl-font-val", root).textContent = inlRng.value; });
+    $("#inline-font-form", root)?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        localStorage.setItem("cs_font_size", String(fd.get("font_size") || "14"));
+        localStorage.setItem("cs_font_family", String(fd.get("font_family") || '"Cairo", "Segoe UI", Tahoma, Arial, sans-serif'));
+      } catch (_) {}
+      applySavedFont();
+      toast("تم حفظ وتطبيق الخط.", "success");
+    });
 
     $("#btn-new-user", root).addEventListener("click", () => {
       openModal("إضافة مستخدم جديد", `
@@ -4143,7 +4556,7 @@
           <div class="form-grid">
             <label class="field"><span>اسم المستخدم</span><input name="username" required /></label>
             <label class="field"><span>الاسم الكامل</span><input name="full_name" required /></label>
-            <label class="field"><span>كلمة المرور</span><input name="password" type="password" required minlength="8" /></label>
+            <label class="field"><span>كلمة المرور (8 أحرف: حروف وأرقام)</span><input name="password" type="password" required minlength="8" /></label>
             <label class="field"><span>الدور</span>
               <select name="role">
                 <option value="viewer">مشاهد</option>
@@ -4184,7 +4597,7 @@
           });
           toast("تم إنشاء المستخدم.", "success");
           closeModal();
-          renderAdmin(root);
+          renderUsersPage(root);
         } catch (ex) { toast(ex.message, "error"); }
       });
     });
@@ -4250,23 +4663,73 @@
     $$(".toggle-user-btn", root).forEach((b) => b.addEventListener("click", async () => {
       try {
         await api(`/api/users/${b.dataset.id}`, { method: "PUT", body: { is_active: b.dataset.active === "1" } });
-        renderAdmin(root);
+        renderUsersPage(root);
       } catch (ex) { toast(ex.message, "error"); }
     }));
+  }
 
+  async function renderAuditPage(root) {
+    const ap = new URLSearchParams({ limit: "250" });
+    if (auditFilter.text) ap.set("text", auditFilter.text);
+    if (auditFilter.date_from) ap.set("date_from", auditFilter.date_from);
+    if (auditFilter.date_to) ap.set("date_to", auditFilter.date_to);
+
+    const auditData = await api(`/api/audit?${ap.toString()}`);
+
+    root.innerHTML = `
+      <div class="dash-header">
+        <div>
+          <h2 style="margin:0">سجل التدقيق <span class="badge badge-info">${auditData.rows.length}</span></h2>
+          <div class="dash-sub">سجل موثّق وموقّع إلكترونياً لجميع العمليات الأمنية والتعديلات داخل النظام</div>
+        </div>
+        <div class="actions-row" style="flex-wrap:wrap">
+          <button id="btn-audit-refresh" class="btn btn-secondary btn-sm">تحديث</button>
+          ${can("view_audit") ? `<button id="btn-audit-verify" class="btn btn-secondary btn-sm">🛡️ التحقق من سلامة السجل</button>` : ""}
+          ${can("view_audit") ? `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/audit/export-excel?${ap.toString()}`)}">📊 تصدير إلى Excel</a>` : ""}
+        </div>
+      </div>
+
+      <div id="audit-verify-result"></div>
+
+      <form id="audit-filter-form" class="filter-bar">
+        <input type="search" name="text" value="${esc(auditFilter.text)}" placeholder="بحث بالمستخدم أو الإجراء أو التفاصيل..." />
+        <input type="date" name="date_from" value="${esc(auditFilter.date_from)}" title="من تاريخ" />
+        <input type="date" name="date_to" value="${esc(auditFilter.date_to)}" title="إلى تاريخ" />
+        <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
+        <button type="button" id="btn-audit-reset" class="btn btn-ghost btn-sm">مسح</button>
+      </form>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>الوقت</th><th>المستخدم</th><th>الإجراء</th><th>النوع</th><th>التفاصيل</th></tr></thead>
+          <tbody>
+            ${auditData.rows.length ? auditData.rows.map((a) => `
+              <tr>
+                <td>${esc(a.timestamp)}</td>
+                <td>${esc(a.username)}</td>
+                <td><span class="badge badge-neutral">${esc(a.action)}</span></td>
+                <td>${esc(a.entity)} #${esc(a.entity_id ?? "")}</td>
+                <td style="max-width:420px;overflow:hidden;text-overflow:ellipsis">${esc(a.details)}</td>
+              </tr>
+            `).join("") : `<tr><td colspan="5" class="empty-cell">لا توجد سجلات مطابقة.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    $("#btn-audit-refresh", root).addEventListener("click", () => renderAuditPage(root));
     $("#audit-filter-form", root).addEventListener("submit", (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       auditFilter.text = String(fd.get("text") || "").trim();
       auditFilter.date_from = String(fd.get("date_from") || "");
       auditFilter.date_to = String(fd.get("date_to") || "");
-      renderAdmin(root);
+      renderAuditPage(root);
     });
     $("#btn-audit-reset", root).addEventListener("click", () => {
       Object.assign(auditFilter, { text: "", date_from: "", date_to: "" });
-      renderAdmin(root);
+      renderAuditPage(root);
     });
-
     $("#btn-audit-verify", root)?.addEventListener("click", async () => {
       try {
         const res = await api("/api/audit/verify");
@@ -4278,77 +4741,6 @@
         }
         toast(res.ok ? "سجل العمليات سليم تماماً." : "تم اكتشاف تلاعب محتمل في سجل العمليات!", res.ok ? "success" : "error");
       } catch (ex) { toast(ex.message, "error"); }
-    });
-
-    $("#btn-weekly-backup", root)?.addEventListener("click", async () => {
-      try {
-        const res = await api("/api/backup/weekly-now", { method: "POST" });
-        toast(`تم حفظ النسخة الأسبوعية بنجاح${res.filename ? `: ${res.filename}` : ""}.`, "success");
-        renderAdmin(root);
-      } catch (ex) { toast(ex.message, "error"); }
-    });
-
-    $("#btn-quick-backup", root).addEventListener("click", async () => {
-      try {
-        const inc = $("#chk-bak-files", root)?.checked !== false;
-        const bakPass = String($("#inp-bak-pass", root)?.value || "").trim();
-        if (bakPass && bakPass.length < 8) {
-          toast("كلمة مرور تشفير النسخة يجب ألا تقل عن 8 أحرف.", "error");
-          return;
-        }
-        const tok = getToken();
-        const headers = {};
-        if (tok) headers["X-Session-Token"] = tok;
-        if (bakPass) headers["X-Backup-Password"] = bakPass;
-        const res = await fetch(`/api/backup/quick?include_files=${inc ? "true" : "false"}`, { method: "POST", credentials: "same-origin", headers });
-        if (!res.ok) {
-          let errMsg = "تعذّر إنشاء النسخة الاحتياطية.";
-          try { const j = await res.json(); if (j?.detail) errMsg = j.detail; } catch {}
-          throw new Error(errMsg);
-        }
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `backup_${new Date().toISOString().slice(0, 10)}.${bakPass ? "csbak" : "zip"}`;
-        a.click();
-        URL.revokeObjectURL(url);
-        if ($("#inp-bak-pass", root)) $("#inp-bak-pass", root).value = "";
-        toast(bakPass ? "تم تنزيل النسخة الاحتياطية المشفّرة (AES-256)." : "تم تنزيل النسخة الاحتياطية.", "success");
-      } catch (ex) { toast(ex.message, "error"); }
-    });
-
-    $("#input-restore-zip", root).addEventListener("change", async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      try {
-        let bakPass = "";
-        const inspectWith = async (pwd) => {
-          const inspectFd = new FormData();
-          inspectFd.append("file", file);
-          if (pwd) inspectFd.append("password", pwd);
-          return api("/api/backup/inspect", { method: "POST", body: inspectFd });
-        };
-        let info = await inspectWith("");
-        if (info.requires_password) {
-          bakPass = window.prompt("هذه النسخة الاحتياطية مشفّرة (AES-256). أدخل كلمة مرور فك التشفير:") || "";
-          if (!bakPass) { e.target.value = ""; return; }
-          info = await inspectWith(bakPass);
-        }
-        const recs = info.records || {};
-        const encTag = info.encrypted ? " • 🔒 مشفّرة AES-256" : "";
-        const summary = `ملف النسخة سليم (${file.name}${encTag}).\nإصدار القاعدة: ${info.schema_version ?? "—"} • مكاتبات: ${recs.correspondence ?? 0} • إشارات: ${recs.signals ?? 0} • مستخدمون: ${recs.users ?? 0} • مرفقات مضمّنة: ${info.includes_files ? "نعم" : "لا"}.\nتحذير: الاستعادة ستستبدل البيانات الحالية بالكامل. هل تريد المتابعة؟`;
-        if (!(await confirmAction(summary))) { e.target.value = ""; return; }
-        const fd = new FormData();
-        fd.append("file", file);
-        if (bakPass) fd.append("password", bakPass);
-        await api("/api/backup/restore", { method: "POST", body: fd });
-        toast("تمت استعادة النسخة الاحتياطية بنجاح.", "success");
-        await bootstrap();
-      } catch (ex) {
-        toast(ex.message, "error");
-        e.target.value = "";
-      }
     });
   }
 
