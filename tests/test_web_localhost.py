@@ -252,6 +252,50 @@ class TestLocalhostWeb(unittest.TestCase):
         self.assertEqual(hist.status_code, 200, hist.text)
         self.assertGreaterEqual(len(hist.json()["items"]), 1)
 
+    def test_07_phase2_dashboard_distribution_timeline_fixed_targets(self) -> None:
+        # 1) Dashboard indicators & charts structure
+        dash = self.client.get("/api/dashboard")
+        self.assertEqual(dash.status_code, 200, dash.text)
+        body = dash.json()["dashboard"]
+        self.assertIn("indicators", body)
+        self.assertIn("charts", body)
+
+        # 2) Fixed targets GET/PUT
+        br = self.client.post("/api/lookups/branch", json={"name": "فرع التوزيع الثابت"}).json()
+        br_id = br["id"]
+        put_ft = self.client.put("/api/distribution/fixed-targets", json={"branch": [br_id], "person": [], "position": []})
+        self.assertEqual(put_ft.status_code, 200, put_ft.text)
+        get_ft = self.client.get("/api/distribution/fixed-targets")
+        self.assertEqual(get_ft.status_code, 200, get_ft.text)
+        self.assertIn(br_id, get_ft.json().get("branch", []))
+
+        # 3) Distribution timeline + export Excel
+        up = self.client.post("/api/attachments/upload?kind=correspondence", files={"file": ("d.pdf", b"%PDF-1.4\nd", "application/pdf")}).json()
+        rec = self.client.post("/api/records/correspondence", json={
+            "type": "وارد",
+            "number": "P2-DIST-1",
+            "title": "مكاتبة توزيع إلكتروني",
+            "correspondence_date": "2026-12-20",
+            "status": "قيد المتابعة",
+            "targets": {"branch": [br_id], "person": [], "position": []},
+            "new_links": [{"name": up["name"], "link": up["link"], "description": ""}],
+            "removed_ids": [],
+        })
+        self.assertEqual(rec.status_code, 200, rec.text)
+        cid = rec.json()["id"]
+
+        tl = self.client.get(f"/api/distribution/timeline?kind=correspondence&record_id={cid}&target_type=branch&target_id={br_id}")
+        self.assertEqual(tl.status_code, 200, tl.text)
+        self.assertIn("events", tl.json())
+
+        exp = self.client.get("/api/distribution/export-excel?status=all")
+        self.assertEqual(exp.status_code, 200)
+        self.assertGreater(len(exp.content), 100)
+
+        # 4) Custom follow-up report parameters
+        rep = self.client.get("/api/followup/report-html?types=correspondence,signal")
+        self.assertEqual(rep.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -326,18 +326,26 @@
           <button id="btn-read-all-notifs" class="btn btn-secondary btn-sm">✔ تعليم الكل كمقروء</button>
         </div>
         <div class="form-stack">
-          ${rows.length ? rows.map((n) => `
-            <div class="att-item" style="${n.unread ? "border-right:4px solid var(--primary);background:#eff6ff" : ""}">
-              <div>
-                <div><strong>${esc(n.icon)} ${esc(n.text)}</strong></div>
-                <div class="muted" style="font-size:12px">${esc(n.who)} • ${esc(n.when)}</div>
+          ${rows.length ? rows.map((n) => {
+            const recKind = (n.kind === "signal" || n.entity === "signal") ? "signal"
+              : ((n.kind === "correspondence" || n.entity === "correspondence") ? "correspondence" : "");
+            const recId = n.record_id || n.entity_id || "";
+            return `
+              <div class="att-item" style="${n.unread ? "border-right:4px solid var(--primary);background:#eff6ff" : ""}">
+                <div>
+                  <div><strong>${esc(n.icon)} ${esc(n.text)}</strong></div>
+                  <div class="muted" style="font-size:12px">${esc(n.who)} • ${esc(n.when)}</div>
+                </div>
+                <div class="actions-row">
+                  ${recKind && recId ? `<button class="btn btn-sm btn-primary open-notif-rec-btn" data-id="${n.id}" data-kind="${recKind}" data-rid="${recId}">فتح السجل</button>` : ""}
+                  ${n.unread ? `<button class="btn btn-sm btn-ghost mark-notif-btn" data-id="${n.id}">تمت القراءة</button>` : ""}
+                </div>
               </div>
-              ${n.unread ? `<button class="btn btn-sm btn-ghost mark-notif-btn" data-id="${n.id}">تمت القراءة</button>` : ""}
-            </div>
-          `).join("") : `<div class="muted" style="text-align:center;padding:20px">لا توجد إشعارات حالياً.</div>`}
+            `;
+          }).join("") : `<div class="muted" style="text-align:center;padding:20px">لا توجد إشعارات حالياً.</div>`}
         </div>
       `);
-      $("#btn-read-all-notifs").addEventListener("click", async () => {
+      $("#btn-read-all-notifs", modal).addEventListener("click", async () => {
         await api("/api/notifications/read-all", { method: "POST" });
         state.boot.unread_notifications = 0;
         updateNotifBadge();
@@ -349,6 +357,14 @@
         state.boot.unread_notifications = res.unread;
         updateNotifBadge();
         b.remove();
+      }));
+      $$(".open-notif-rec-btn", modal).forEach((b) => b.addEventListener("click", async () => {
+        try {
+          const res = await api(`/api/notifications/${b.dataset.id}/read`, { method: "POST" });
+          state.boot.unread_notifications = res.unread;
+          updateNotifBadge();
+        } catch (_) {}
+        openRecordDetails(b.dataset.kind, Number(b.dataset.rid), () => loadView(state.view));
       }));
     } catch (ex) { toast(ex.message, "error"); }
   });
@@ -377,42 +393,152 @@
     }
   }
 
+  function openDrillModal(title, items) {
+    const list = items || [];
+    openModal(`${title} (${list.length})`, `
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>الجهة / المستهدف</th><th>التاريخ / الحالة</th><th>إجراء</th></tr></thead>
+          <tbody>
+            ${list.length ? list.map((it) => {
+              const k = it.kind === "signal" ? "signal" : "correspondence";
+              const rid = it.record_id || it.id;
+              return `
+                <tr>
+                  <td>${esc(k === "signal" ? "إشارة" : "مكاتبة")} ${it.type ? `<span class="badge badge-neutral">${esc(it.type)}</span>` : ""}</td>
+                  <td><strong>${esc(it.number || "")}</strong></td>
+                  <td>${esc(it.title || "")}</td>
+                  <td>${esc(it.target || it.party || "—")}</td>
+                  <td>${esc(it.state_label || it.date || it.status || "—")}</td>
+                  <td>${rid ? `<button class="btn btn-sm btn-secondary drill-open-btn" data-kind="${k}" data-id="${rid}">تفاصيل</button>` : "—"}</td>
+                </tr>
+              `;
+            }).join("") : `<tr><td colspan="6" class="empty-cell">لا توجد عناصر مطابقة.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    `);
+    $$(".drill-open-btn", modal).forEach((b) => b.addEventListener("click", () => {
+      openRecordDetails(b.dataset.kind, Number(b.dataset.id), () => loadView(state.view));
+    }));
+  }
+
+  function openFollowReportDialog() {
+    openModal("تخصيص تقرير المتابعة (الأعمال المتأخرة وغير المكتملة)", `
+      <form id="follow-rep-form" class="form-stack">
+        <div>
+          <div class="muted" style="font-size:12px;margin-bottom:6px">الأقسام المشمولة في التقرير:</div>
+          <div class="chip-list">
+            <label class="chip-check"><input type="checkbox" name="types" value="correspondence" checked /> المكاتبات</label>
+            <label class="chip-check"><input type="checkbox" name="types" value="signal" checked /> الإشارات</label>
+            <label class="chip-check"><input type="checkbox" name="types" value="distribution" checked /> التوزيعات الإلكترونية</label>
+            <label class="chip-check"><input type="checkbox" name="types" value="visit" checked /> الزيارات</label>
+            <label class="chip-check"><input type="checkbox" name="types" value="voyage" checked /> طلعات الإبحار</label>
+          </div>
+        </div>
+        <div class="form-grid">
+          <label class="field"><span>من تاريخ</span><input type="date" name="date_from" /></label>
+          <label class="field"><span>إلى تاريخ</span><input type="date" name="date_to" /></label>
+          <label class="field"><span>تصفية بالجهة / الاسم (اختياري)</span><input type="text" name="party" placeholder="اسم جهة أو شخص..." /></label>
+        </div>
+        <div class="actions-row" style="justify-content:flex-end">
+          <button type="button" id="btn-frep-cancel" class="btn btn-ghost">إلغاء</button>
+          <button type="button" id="btn-frep-word" class="btn btn-secondary">📝 تصدير Word</button>
+          <button type="submit" class="btn btn-primary">🖨️ عرض / طباعة PDF</button>
+        </div>
+      </form>
+    `);
+    const buildQuery = () => {
+      const fd = new FormData($("#follow-rep-form", modal));
+      const p = new URLSearchParams();
+      const types = fd.getAll("types").map(String).filter(Boolean);
+      if (types.length) p.set("types", types.join(","));
+      if (fd.get("date_from")) p.set("date_from", String(fd.get("date_from")));
+      if (fd.get("date_to")) p.set("date_to", String(fd.get("date_to")));
+      if (String(fd.get("party") || "").trim()) p.set("party", String(fd.get("party")).trim());
+      return p.toString();
+    };
+    $("#btn-frep-cancel", modal).addEventListener("click", closeModal);
+    $("#btn-frep-word", modal).addEventListener("click", () => {
+      const q = buildQuery();
+      window.location.href = authedUrl(`/api/followup/report-word${q ? "?" + q : ""}`);
+    });
+    $("#follow-rep-form", modal).addEventListener("submit", (e) => {
+      e.preventDefault();
+      const q = buildQuery();
+      window.open(authedUrl(`/api/followup/report-html${q ? "?" + q : ""}`), "_blank");
+    });
+  }
+
   // ---------------------------------------------------------------- 1. Dashboard
   async function renderDashboard(root) {
     const data = await api("/api/dashboard");
     const d = data.dashboard || {};
+    const inds = d.indicators || {};
+    const charts = d.charts || {};
     const vs = data.visits_summary || {};
     const vo = data.voyages_summary || {};
+
+    const indList = Object.values(inds);
+    const chartDefs = [
+      { key: "origin", title: "أكثر الجهات الوارد منها" },
+      { key: "recipient", title: "أكثر الجهات الصادر إليها" },
+      { key: "branch", title: "العروض حسب الفرع" },
+      { key: "person", title: "العروض حسب الضابط" },
+      { key: "monthly", title: "الحركة الشهرية (وارد / صادر)" },
+    ];
+
+    const renderBarCard = (cd) => {
+      const rows = charts[cd.key] || [];
+      if (!rows.length) return "";
+      const maxVal = Math.max(1, ...rows.map((r) => (r.series || []).reduce((a, s) => a + (Number(s[2]) || 0), 0)));
+      return `
+        <div class="card">
+          <h3 style="margin-top:0">${esc(cd.title)}</h3>
+          <div class="bar-list">
+            ${rows.map((r, idx) => {
+              const total = (r.series || []).reduce((a, s) => a + (Number(s[2]) || 0), 0);
+              const segs = (r.series || []).map((s) => {
+                const pct = Math.round(((Number(s[2]) || 0) / maxVal) * 100);
+                return `<div class="bar-fill" style="width:${pct}%;background:${esc(s[1] || "#2563eb")}" title="${esc(s[0])}: ${esc(s[2])}"></div>`;
+              }).join("");
+              return `
+                <div class="bar-row" data-chart="${cd.key}" data-idx="${idx}">
+                  <div class="bar-meta">
+                    <span>${esc(r.label)}</span>
+                    <strong>${total}</strong>
+                  </div>
+                  <div class="bar-track">${segs}</div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    };
+
     root.innerHTML = `
       <div class="page-header">
         <h2>لوحة المؤشرات</h2>
         <div class="actions-row">
+          <button id="btn-dash-follow-report" class="btn btn-primary btn-sm">⚙️ تخصيص تقرير المتابعة</button>
           <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-html")}" target="_blank">🖨️ تقرير المتابعة (PDF / طباعة)</a>
           <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-word")}">📝 تقرير المتابعة (Word)</a>
         </div>
       </div>
 
       <div class="kpi-grid">
-        <div class="kpi-card" data-jump="correspondence">
-          <div class="kpi-label">إجمالي المكاتبات والإشارات</div>
-          <div class="kpi-value">${esc(d.total ?? 0)}</div>
-        </div>
-        <div class="kpi-card" data-jump="correspondence:in">
-          <div class="kpi-label">الوارد</div>
-          <div class="kpi-value">${esc(d.incoming ?? 0)}</div>
-        </div>
-        <div class="kpi-card" data-jump="correspondence:out">
-          <div class="kpi-label">الصادر</div>
-          <div class="kpi-value">${esc(d.outgoing ?? 0)}</div>
-        </div>
-        <div class="kpi-card danger" data-jump="correspondence:overdue">
-          <div class="kpi-label">المتأخرات</div>
-          <div class="kpi-value">${esc(d.overdue ?? 0)}</div>
-        </div>
-        <div class="kpi-card warning" data-jump="followup">
-          <div class="kpi-label">ردود معلّقة</div>
-          <div class="kpi-value">${esc(d.pending_responses ?? d.response_pending ?? 0)}</div>
-        </div>
+        ${indList.length ? indList.map((ind) => `
+          <div class="kpi-card dash-ind-card" data-key="${esc(ind.key)}" style="border-top:4px solid ${esc(ind.color || "#1e88e5")}">
+            <div class="kpi-label">${esc(ind.label)}</div>
+            <div class="kpi-value">${(ind.items || []).length}</div>
+          </div>
+        `).join("") : `
+          <div class="kpi-card" data-jump="correspondence">
+            <div class="kpi-label">إجمالي المكاتبات والإشارات</div>
+            <div class="kpi-value">${esc(d.total ?? 0)}</div>
+          </div>
+        `}
         <div class="kpi-card warning" data-jump="visits">
           <div class="kpi-label">زيارات تحتاج تقرير نجاح</div>
           <div class="kpi-value">${esc(vs.needs_report ?? 0)}</div>
@@ -426,14 +552,32 @@
           <div class="kpi-value" style="font-size:20px">${esc(vo.hours ?? 0)} س • ${esc(vo.miles ?? 0)} ميل</div>
         </div>
       </div>
+
+      <div class="charts-grid">
+        ${chartDefs.map(renderBarCard).join("")}
+      </div>
     `;
-    $$(".kpi-card", root).forEach((card) => {
+
+    $("#btn-dash-follow-report", root).addEventListener("click", openFollowReportDialog);
+
+    $$(".dash-ind-card", root).forEach((card) => {
       card.addEventListener("click", () => {
-        const j = card.dataset.jump;
-        if (j === "correspondence:in") { state.filters.correspondence.ctype = "وارد"; state.filters.correspondence.overdue = false; loadView("correspondence"); }
-        else if (j === "correspondence:out") { state.filters.correspondence.ctype = "صادر"; state.filters.correspondence.overdue = false; loadView("correspondence"); }
-        else if (j === "correspondence:overdue") { state.filters.correspondence.overdue = true; state.filters.correspondence.ctype = ""; loadView("correspondence"); }
-        else loadView(j);
+        const ind = inds[card.dataset.key];
+        if (ind) openDrillModal(ind.label, ind.items || []);
+      });
+    });
+
+    $$(".kpi-card[data-jump]", root).forEach((card) => {
+      card.addEventListener("click", () => loadView(card.dataset.jump));
+    });
+
+    $$(".bar-row", root).forEach((row) => {
+      row.addEventListener("click", () => {
+        const rows = charts[row.dataset.chart] || [];
+        const entry = rows[Number(row.dataset.idx)];
+        if (!entry) return;
+        const allItems = (entry.series || []).flatMap((s) => s[3] || []);
+        openDrillModal(entry.label, allItems);
       });
     });
   }
@@ -1370,7 +1514,8 @@
       <div class="page-header">
         <h2>مركز المتابعة <span class="badge badge-warning">${pending.length} معلّق</span></h2>
         <div class="actions-row">
-          <a class="btn btn-primary btn-sm" href="${authedUrl("/api/followup/report-html")}" target="_blank">🖨️ طباعة / حفظ PDF</a>
+          <button id="btn-fu-report-opts" class="btn btn-primary btn-sm">⚙️ تخصيص التقرير</button>
+          <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-html")}" target="_blank">🖨️ طباعة / حفظ PDF</a>
           <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-word")}">📝 تصدير Word</a>
         </div>
       </div>
@@ -1380,24 +1525,31 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>المهمة</th><th>الموعد</th><th>الحالة</th><th>إجراء</th></tr>
+              <tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>المهمة / المستهدف</th><th>الموعد / التأخير</th><th>الحالة</th><th>إجراءات</th></tr>
             </thead>
             <tbody>
-              ${pending.length ? pending.map((p) => `
-                <tr>
-                  <td>${esc(p.kind === "signal" ? "إشارة" : "مكاتبة")}</td>
-                  <td><strong>${esc(p.number)}</strong></td>
-                  <td>${esc(p.title)}</td>
-                  <td>${esc(p.task_label || p.label || "—")}</td>
-                  <td>${esc(p.deadline || "—")}</td>
-                  <td><span class="badge ${p.overdue ? "badge-danger" : "badge-warning"}">${p.overdue ? "متأخر" : "قيد المتابعة"}</span></td>
-                  <td>
-                    ${p.presentation_id && can("complete_response")
-                      ? `<button class="btn btn-sm btn-success complete-pres-btn" data-id="${p.presentation_id}">✔ إنجاز</button>`
-                      : "—"}
-                  </td>
-                </tr>
-              `).join("") : `<tr><td colspan="7" class="empty-cell">لا توجد مهام معلّقة 🎉</td></tr>`}
+              ${pending.length ? pending.map((p) => {
+                const k = p.kind === "signal" ? "signal" : "correspondence";
+                const rid = p.record_id || p.id;
+                const pid = p.presentation_id || p.pid;
+                return `
+                  <tr>
+                    <td>${esc(k === "signal" ? "إشارة" : "مكاتبة")}</td>
+                    <td><strong>${esc(p.number || "")}</strong></td>
+                    <td>${esc(p.title || "")}</td>
+                    <td>${esc(p.target || p.task_label || p.label || p.category || "—")}</td>
+                    <td>${esc(p.deadline || p.overdue || "—")}</td>
+                    <td><span class="badge ${p.state === "overdue" || p.overdue ? "badge-danger" : "badge-warning"}">${esc(p.state_label || (p.overdue ? "متأخر" : "قيد المتابعة"))}</span></td>
+                    <td>
+                      <div class="actions-row">
+                        ${rid ? `<button class="btn btn-sm btn-secondary fu-open-rec" data-kind="${k}" data-id="${rid}">تفاصيل</button>` : ""}
+                        ${rid && can("create") ? `<button class="btn btn-sm btn-ghost fu-reply-rec" data-kind="${k}" data-id="${rid}" data-num="${esc(p.number || "")}">↩️ رد</button>` : ""}
+                        ${pid && can("complete_response") ? `<button class="btn btn-sm btn-success complete-pres-btn" data-id="${pid}">✔ إنجاز</button>` : ""}
+                      </div>
+                    </td>
+                  </tr>
+                `;
+              }).join("") : `<tr><td colspan="7" class="empty-cell">لا توجد مهام معلّقة 🎉</td></tr>`}
             </tbody>
           </table>
         </div>
@@ -1407,21 +1559,30 @@
         <h3>المكتملة حديثاً (${done.length})</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>التفاصيل</th></tr></thead>
+            <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>التفاصيل</th><th>إجراء</th></tr></thead>
             <tbody>
-              ${done.slice(0, 50).map((d) => `
-                <tr>
-                  <td>${esc(d.kind === "signal" ? "إشارة" : "مكاتبة")}</td>
-                  <td><strong>${esc(d.number)}</strong></td>
-                  <td>${esc(d.title)}</td>
-                  <td>${esc(d.task_label || d.label || "مكتمل")}</td>
-                </tr>
-              `).join("") || `<tr><td colspan="4" class="empty-cell">لا توجد عناصر.</td></tr>`}
+              ${done.slice(0, 50).map((d) => {
+                const k = d.kind === "signal" ? "signal" : "correspondence";
+                const rid = d.record_id || d.id;
+                return `
+                  <tr>
+                    <td>${esc(k === "signal" ? "إشارة" : "مكاتبة")}</td>
+                    <td><strong>${esc(d.number || "")}</strong></td>
+                    <td>${esc(d.title || "")}</td>
+                    <td>${esc(d.target || d.task_label || d.label || "مكتمل")}</td>
+                    <td>${rid ? `<button class="btn btn-sm btn-secondary fu-open-rec" data-kind="${k}" data-id="${rid}">تفاصيل</button>` : "—"}</td>
+                  </tr>
+                `;
+              }).join("") || `<tr><td colspan="5" class="empty-cell">لا توجد عناصر.</td></tr>`}
             </tbody>
           </table>
         </div>
       </div>
     `;
+
+    $("#btn-fu-report-opts", root).addEventListener("click", openFollowReportDialog);
+    $$(".fu-open-rec", root).forEach((b) => b.addEventListener("click", () => openRecordDetails(b.dataset.kind, Number(b.dataset.id), () => renderFollowup(root))));
+    $$(".fu-reply-rec", root).forEach((b) => b.addEventListener("click", () => openCreateReplyModal(b.dataset.kind, Number(b.dataset.id), b.dataset.num, () => renderFollowup(root))));
 
     $$(".complete-pres-btn", root).forEach((b) => b.addEventListener("click", () => {
       openModal("إنجاز المهمة", `
@@ -1449,16 +1610,120 @@
   }
 
   // ---------------------------------------------------------------- 4. Electronic Distribution
+  const distFilter = { status: "all", kind: "", text: "" };
+
+  async function openDistributionTimelineModal(kind, recordId, targetType, targetId, titleLabel) {
+    const data = await api(`/api/distribution/timeline?kind=${encodeURIComponent(kind)}&record_id=${recordId}&target_type=${encodeURIComponent(targetType)}&target_id=${targetId}`);
+    const events = data.events || [];
+    openModal(`السجل الزمني للتوزيع — ${titleLabel}`, `
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>الوقت</th><th>الحدث</th><th>المستخدم</th><th>ملاحظات</th></tr></thead>
+          <tbody>
+            ${events.length ? events.map((ev) => `
+              <tr>
+                <td>${esc(ev.at || ev.timestamp || "—")}</td>
+                <td><span class="badge badge-info">${esc(ev.label || ev.event || ev.action || "—")}</span></td>
+                <td>${esc(ev.username || ev.user || ev.by || "—")}</td>
+                <td style="font-size:12px">${esc(ev.note || ev.details || ev.attachment || "—")}</td>
+              </tr>
+            `).join("") : `<tr><td colspan="4" class="empty-cell">لا توجد أحداث مسجلة بعد.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    `);
+  }
+
+  async function openFixedTargetsModal() {
+    const [cur, lks] = await Promise.all([
+      api("/api/distribution/fixed-targets"),
+      loadRecordLookups(),
+    ]);
+    const selB = new Set(cur.branch || []);
+    const selP = new Set(cur.person || []);
+    const selPos = new Set(cur.position || []);
+
+    openModal("إدارة التوزيعات الثابتة (تُضاف تلقائياً للسجلات الجديدة)", `
+      <form id="fixed-targets-form" class="form-stack">
+        <div>
+          <div class="muted" style="font-size:12px;margin-bottom:4px">الأفرع الثابتة:</div>
+          <div class="chip-list">
+            ${lks.branches.map((b) => `<label class="chip-check"><input type="checkbox" name="branch" value="${b.id}" ${selB.has(b.id) ? "checked" : ""} /> ${esc(b.name)}</label>`).join("") || `<span class="muted">لا توجد أفرع</span>`}
+          </div>
+        </div>
+        <div>
+          <div class="muted" style="font-size:12px;margin-bottom:4px">الأشخاص الثابتون:</div>
+          <div class="chip-list">
+            ${lks.persons.map((p) => `<label class="chip-check"><input type="checkbox" name="person" value="${p.id}" ${selP.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">لا يوجد أشخاص</span>`}
+          </div>
+        </div>
+        <div>
+          <div class="muted" style="font-size:12px;margin-bottom:4px">الأعمال الإضافية الثابتة:</div>
+          <div class="chip-list">
+            ${lks.positions.map((p) => `<label class="chip-check"><input type="checkbox" name="position" value="${p.id}" ${selPos.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">لا توجد أعمال إضافية</span>`}
+          </div>
+        </div>
+        <div class="actions-row" style="justify-content:flex-end">
+          <button type="button" id="btn-ft-cancel" class="btn btn-ghost">إلغاء</button>
+          <button type="submit" class="btn btn-primary">حفظ التوزيعات الثابتة</button>
+        </div>
+      </form>
+    `);
+    $("#btn-ft-cancel", modal).addEventListener("click", closeModal);
+    $("#fixed-targets-form", modal).addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await api("/api/distribution/fixed-targets", {
+          method: "PUT",
+          body: {
+            branch: fd.getAll("branch").map(Number).filter(Boolean),
+            person: fd.getAll("person").map(Number).filter(Boolean),
+            position: fd.getAll("position").map(Number).filter(Boolean),
+          },
+        });
+        toast("تم حفظ التوزيعات الثابتة بنجاح.", "success");
+        closeModal();
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+  }
+
   async function renderDistribution(root) {
-    const data = await api("/api/distribution?status=all");
+    const p = new URLSearchParams();
+    p.set("status", distFilter.status || "all");
+    if (distFilter.kind) p.set("kind", distFilter.kind);
+    if (distFilter.text) p.set("text", distFilter.text);
+
+    const data = await api(`/api/distribution?${p.toString()}`);
     const rows = data.rows || [];
     root.innerHTML = `
       <div class="page-header">
         <h2>التوزيع الإلكتروني <span class="badge badge-info">${rows.length}</span></h2>
+        <div class="actions-row">
+          ${can("manage_lists") ? `<button id="btn-fixed-targets" class="btn btn-secondary btn-sm">⚙️ التوزيعات الثابتة</button>` : ""}
+          ${can("export") ? `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/distribution/export-excel?status=${encodeURIComponent(distFilter.status)}`)}">📊 تصدير Excel</a>` : ""}
+        </div>
       </div>
+
+      <form id="dist-filter-form" class="filter-bar">
+        <input type="search" name="text" value="${esc(distFilter.text)}" placeholder="بحث بالرقم أو العنوان أو المستلم..." />
+        <select name="status">
+          <option value="all" ${distFilter.status === "all" ? "selected" : ""}>كل الحالات</option>
+          <option value="pending" ${distFilter.status === "pending" ? "selected" : ""}>بانتظار التأكيد فقط</option>
+          <option value="confirmed" ${distFilter.status === "confirmed" ? "selected" : ""}>تم الاطلاع فقط</option>
+        </select>
+        <select name="kind">
+          <option value="">المكاتبات والإشارات</option>
+          <option value="correspondence" ${distFilter.kind === "correspondence" ? "selected" : ""}>المكاتبات فقط</option>
+          <option value="signal" ${distFilter.kind === "signal" ? "selected" : ""}>الإشارات فقط</option>
+        </select>
+        <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
+        <button type="button" id="btn-dist-reset" class="btn btn-ghost btn-sm">مسح</button>
+      </form>
+
       <div class="table-wrap">
         <table>
-          <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>الجهة المستلمة</th><th>الحالة</th><th>إجراء</th></tr></thead>
+          <thead><tr><th>النوع</th><th>الرقم</th><th>العنوان</th><th>الجهة المستلمة</th><th>الحالة</th><th>إجراءات</th></tr></thead>
           <tbody>
             ${rows.length ? rows.map((r) => `
               <tr>
@@ -1468,11 +1733,18 @@
                 <td>${esc(r.target_name || "—")}</td>
                 <td><span class="badge ${r.confirmed_at ? "badge-success" : "badge-warning"}">${r.confirmed_at ? "تم الاطلاع" : "بانتظار التأكيد"}</span></td>
                 <td>
-                  ${!r.confirmed_at && r.can_confirm ? `
-                    <button class="btn btn-sm btn-primary confirm-dist-btn"
+                  <div class="actions-row">
+                    <button class="btn btn-sm btn-secondary dist-open-rec" data-kind="${esc(r.kind)}" data-rid="${r.record_id}">تفاصيل</button>
+                    <button class="btn btn-sm btn-ghost dist-timeline-btn"
                       data-kind="${esc(r.kind)}" data-rid="${r.record_id}"
-                      data-tt="${esc(r.target_type)}" data-tid="${r.target_id}">✔ تأكيد الاطلاع</button>
-                  ` : "—"}
+                      data-tt="${esc(r.target_type)}" data-tid="${r.target_id}"
+                      data-label="${esc(r.target_name || r.number || "")}">🕒 السجل الزمني</button>
+                    ${!r.confirmed_at && r.can_confirm ? `
+                      <button class="btn btn-sm btn-primary confirm-dist-btn"
+                        data-kind="${esc(r.kind)}" data-rid="${r.record_id}"
+                        data-tt="${esc(r.target_type)}" data-tid="${r.target_id}">✔ تأكيد الاطلاع</button>
+                    ` : ""}
+                  </div>
                 </td>
               </tr>
             `).join("") : `<tr><td colspan="6" class="empty-cell">لا توجد توزيعات حالياً.</td></tr>`}
@@ -1480,6 +1752,24 @@
         </table>
       </div>
     `;
+
+    const ftBtn = $("#btn-fixed-targets", root);
+    if (ftBtn) ftBtn.addEventListener("click", openFixedTargetsModal);
+
+    $("#dist-filter-form", root).addEventListener("submit", (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      distFilter.text = String(fd.get("text") || "").trim();
+      distFilter.status = String(fd.get("status") || "all");
+      distFilter.kind = String(fd.get("kind") || "");
+      renderDistribution(root);
+    });
+    $("#btn-dist-reset", root).addEventListener("click", () => {
+      Object.assign(distFilter, { status: "all", kind: "", text: "" });
+      renderDistribution(root);
+    });
+    $$(".dist-open-rec", root).forEach((b) => b.addEventListener("click", () => openRecordDetails(b.dataset.kind, Number(b.dataset.rid), () => renderDistribution(root))));
+    $$(".dist-timeline-btn", root).forEach((b) => b.addEventListener("click", () => openDistributionTimelineModal(b.dataset.kind, Number(b.dataset.rid), b.dataset.tt, Number(b.dataset.tid), b.dataset.label)));
     $$(".confirm-dist-btn", root).forEach((b) => b.addEventListener("click", async () => {
       try {
         await api("/api/distribution/confirm", {

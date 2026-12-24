@@ -996,6 +996,35 @@ def api_distribution_confirm(payload: dict[str, Any]):
     return _clean(res)
 
 
+@app.get("/api/distribution/timeline")
+def api_distribution_timeline(kind: str, record_id: int, target_type: str, target_id: int):
+    events = distribution.target_timeline(kind, record_id, target_type, target_id, honor_view_as=True)
+    return _clean({"events": events})
+
+
+@app.get("/api/distribution/fixed-targets")
+def api_get_fixed_targets():
+    security.require("manage_lists")
+    return _clean(sv.get_fixed_targets(active_only=False))
+
+
+@app.put("/api/distribution/fixed-targets")
+def api_set_fixed_targets(payload: dict[str, Any]):
+    targets = {
+        "branch": [int(x) for x in (payload.get("branch") or []) if x],
+        "person": [int(x) for x in (payload.get("person") or []) if x],
+        "position": [int(x) for x in (payload.get("position") or []) if x],
+    }
+    sv.set_fixed_targets(targets)
+    return {"ok": True, "targets": sv.get_fixed_targets(active_only=False)}
+
+
+@app.get("/api/distribution/export-excel")
+def api_export_distribution_excel(status: str = "all"):
+    path = distribution.export_follow_up(status=status, honor_view_as=True)
+    return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
 # ---------------------------------------------------------------- Visits
 @app.get("/api/visits")
 def api_list_visits(text: str = ""):
