@@ -178,6 +178,80 @@ class TestLocalhostWeb(unittest.TestCase):
             else:
                 os.environ["CORRESPONDENCE_ALLOW_LAN"] = old_val
 
+    def test_06_phase1_parity_workflows_related_attachments_history(self) -> None:
+        # تجهيز فرع وشخص وسجلين
+        br = self.client.post("/api/lookups/branch", json={"name": "فرع العمليات"})
+        self.assertEqual(br.status_code, 200, br.text)
+        per = self.client.post("/api/lookups/person", json={"name": "رائد أحمد"})
+        self.assertEqual(per.status_code, 200, per.text)
+        per_id = per.json()["id"]
+
+        up1 = self.client.post("/api/attachments/upload?kind=correspondence", files={"file": ("a.pdf", b"%PDF-1.4\na", "application/pdf")}).json()
+        r1 = self.client.post("/api/records/correspondence", json={
+            "type": "وارد",
+            "number": "P1-001",
+            "title": "مكاتبة المرحلة الأولى",
+            "correspondence_date": "2026-12-20",
+            "status": "قيد المتابعة",
+            "is_copy": True,
+            "response_required": True,
+            "new_links": [{"name": up1["name"], "link": up1["link"], "description": "أول مرفق"}],
+            "removed_ids": [],
+        })
+        self.assertEqual(r1.status_code, 200, r1.text)
+        cid = r1.json()["id"]
+
+        # الفلاتر المتقدمة (is_copy + has_attachments)
+        f_res = self.client.get("/api/records/correspondence?is_copy=true&has_attachments=true&sort=number_asc")
+        self.assertEqual(f_res.status_code, 200, f_res.text)
+        self.assertTrue(any(row["id"] == cid for row in f_res.json()["rows"]))
+
+        # إسناد عرض -> تحديد موعد -> إتمام -> إعادة فتح -> حذف
+        asg = self.client.post(f"/api/records/correspondence/{cid}/presentations", json={
+            "purpose": "present",
+            "target_type": "person",
+            "target_ids": [per_id],
+        })
+        self.assertEqual(asg.status_code, 200, asg.text)
+        det = self.client.get(f"/api/records/correspondence/{cid}").json()
+        self.assertGreaterEqual(len(det["presentations"]), 1)
+        pid = det["presentations"][0]["id"]
+
+        self.assertEqual(self.client.put(f"/api/presentations/{pid}/deadline", json={"deadline": "2026-12-30"}).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/presentations/{pid}/complete", json={"no_outgoing_note": "تم العرض"}).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/presentations/{pid}/reopen", json={"reason": "مراجعة"}).status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/presentations/{pid}").status_code, 200)
+
+        # إنشاء رد صادر وربطه تلقائياً
+        up_rep = self.client.post("/api/attachments/upload?kind=correspondence", files={"file": ("rep.pdf", b"%PDF-1.4\nrep", "application/pdf")}).json()
+        rep = self.client.post(f"/api/records/correspondence/{cid}/reply", json={
+            "number": "P1-REP-1",
+            "attachments": [{"name": up_rep["name"], "link": up_rep["link"], "description": ""}],
+        })
+        self.assertEqual(rep.status_code, 200, rep.text)
+        rep_id = rep.json()["id"]
+        rel = self.client.get(f"/api/records/correspondence/{cid}/related").json()["items"]
+        self.assertTrue(any(x["id"] == rep_id for x in rel))
+
+        # فك الربط وإعادة الربط
+        self.assertEqual(self.client.delete(f"/api/records/correspondence/{cid}/related/{rep_id}").status_code, 200)
+        self.assertEqual(self.client.post(f"/api/records/correspondence/{cid}/related", json={"other_id": rep_id}).status_code, 200)
+
+        # إدارة المرفقات (إضافة + تعديل + حذف)
+        up2 = self.client.post("/api/attachments/upload?kind=correspondence", files={"file": ("b.pdf", b"%PDF-1.4\nb", "application/pdf")}).json()
+        add_att = self.client.post(f"/api/records/correspondence/{cid}/attachments", json={"name": up2["name"], "link": up2["link"], "description": "وصف"})
+        self.assertEqual(add_att.status_code, 200, add_att.text)
+        att_id = add_att.json()["id"]
+        self.assertEqual(self.client.put(f"/api/attachments/correspondence/{att_id}", json={"name": "مرفق معدل.pdf", "description": "وصف جديد"}).status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/attachments/correspondence/{att_id}").status_code, 200)
+
+        # تعليم وإلغاء شاهدها القائد + سجل التعديلات
+        self.assertEqual(self.client.post("/api/records/correspondence/mark-seen", json={"ids": [cid]}).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/records/correspondence/{cid}/unmark-seen").status_code, 200)
+        hist = self.client.get(f"/api/records/correspondence/{cid}/history")
+        self.assertEqual(hist.status_code, 200, hist.text)
+        self.assertGreaterEqual(len(hist.json()["items"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

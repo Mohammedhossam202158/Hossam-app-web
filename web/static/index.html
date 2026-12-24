@@ -84,10 +84,12 @@
     <div class="main-area">
       <header class="topbar">
         <div class="topbar-right">
+          <button id="btn-toggle-sidebar" class="btn btn-ghost btn-sm" title="طي / توسيع القائمة الجانبية">☰</button>
           <div class="user-chip">
             <span id="top-user-name" class="user-name"></span>
             <span id="top-user-role" class="badge badge-info"></span>
           </div>
+          <div id="account-strip" class="account-strip"></div>
 
           <div class="scope-group" role="group" aria-label="نطاق العرض">
             <button id="btn-scope-mine" class="btn btn-sm btn-ghost" title="عرض ما يخص حسابي فقط">ما يخص حسابي</button>
@@ -101,6 +103,7 @@
         </div>
 
         <div class="topbar-left">
+          <button id="btn-refresh-view" class="btn btn-ghost btn-sm" title="تحديث البيانات الحالية">🔄 تحديث</button>
           <button id="btn-notifications" class="btn btn-ghost btn-sm" title="الإشعارات">
             🔔 الإشعارات <span id="notif-badge" class="badge badge-danger hidden">0</span>
           </button>
@@ -109,6 +112,7 @@
         </div>
       </header>
 
+      <div id="view-as-banner" class="view-as-banner hidden"></div>
       <div id="account-warnings" class="warning-banner hidden"></div>
 
       <main id="view-container" class="content" tabindex="-1"></main>

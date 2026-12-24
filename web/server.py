@@ -537,8 +537,16 @@ def _build_filters(
     seen: str = "",
     overdue: bool = False,
     favorites_only: bool = False,
+    origin_entity_id: int | None = None,
     branch_id: int | None = None,
+    department_id: int | None = None,
     person_id: int | None = None,
+    position_id: int | None = None,
+    is_copy: str | bool | None = None,
+    response_status: str = "",
+    presentation_state: str = "",
+    has_attachments: str | bool | None = None,
+    has_links: str | bool | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     scoped: bool = True,
@@ -550,12 +558,31 @@ def _build_filters(
         seen=seen or "",
         overdue=bool(overdue),
         favorites_only=bool(favorites_only),
+        origin_entity_id=origin_entity_id,
         branch_id=branch_id,
+        department_id=department_id,
         person_id=person_id,
+        position_id=position_id,
+        is_copy=_parse_bool(is_copy),
+        response_status=response_status or "",
+        presentation_state=presentation_state or "",
+        has_attachments=_parse_bool(has_attachments),
+        has_links=_parse_bool(has_links),
         date_from=_parse_date(date_from),
         date_to=_parse_date(date_to),
         scoped=scoped,
     )
+
+
+def _related_brief(rec) -> dict[str, Any]:
+    return {
+        "id": rec.id,
+        "type": rec.type or "",
+        "number": rec.number or "",
+        "title": rec.title or "",
+        "date": _iso(getattr(rec, "date", None)),
+        "status": rec.status or "",
+    }
 
 
 @app.get("/api/records/{kind}")
@@ -567,22 +594,56 @@ def api_list_records(
     seen: str = "",
     overdue: bool = False,
     favorites_only: bool = False,
+    origin_entity_id: int | None = None,
     branch_id: int | None = None,
+    department_id: int | None = None,
     person_id: int | None = None,
+    position_id: int | None = None,
+    is_copy: str | None = None,
+    response_status: str = "",
+    presentation_state: str = "",
+    has_attachments: str | None = None,
+    has_links: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     sort: str = "date_desc",
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ):
-    f = _build_filters(text, ctype, status, seen, overdue, favorites_only, branch_id, person_id, date_from, date_to, True)
+    f = _build_filters(
+        text=text,
+        ctype=ctype,
+        status=status,
+        seen=seen,
+        overdue=overdue,
+        favorites_only=favorites_only,
+        origin_entity_id=origin_entity_id,
+        branch_id=branch_id,
+        department_id=department_id,
+        person_id=person_id,
+        position_id=position_id,
+        is_copy=is_copy,
+        response_status=response_status,
+        presentation_state=presentation_state,
+        has_attachments=has_attachments,
+        has_links=has_links,
+        date_from=date_from,
+        date_to=date_to,
+        scoped=True,
+    )
     res = reports.search_records(f, kind=kind, sort=sort, limit=limit, offset=offset)
     ids = [r.id for r in res.rows]
     favs = favorites.marks_for(kind, ids) if ids else {}
+    lcounts = sv.link_counts(ids, kind=kind) if ids else {}
+    rows = []
+    for r in res.rows:
+        d = _record_dict(r, res.wf.get(r.id), favs.get(r.id))
+        d["related_count"] = lcounts.get(r.id, 0)
+        rows.append(d)
     return {
         "total": res.total,
         "approx": res.approx,
-        "rows": [_record_dict(r, res.wf.get(r.id), favs.get(r.id)) for r in res.rows],
+        "rows": rows,
     }
 
 
@@ -595,10 +656,40 @@ def api_export_records_excel(
     seen: str = "",
     overdue: bool = False,
     favorites_only: bool = False,
+    origin_entity_id: int | None = None,
+    branch_id: int | None = None,
+    department_id: int | None = None,
+    person_id: int | None = None,
+    position_id: int | None = None,
+    is_copy: str | None = None,
+    response_status: str = "",
+    presentation_state: str = "",
+    has_attachments: str | None = None,
+    has_links: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
 ):
-    f = _build_filters(text, ctype, status, seen, overdue, favorites_only, None, None, date_from, date_to, True)
+    f = _build_filters(
+        text=text,
+        ctype=ctype,
+        status=status,
+        seen=seen,
+        overdue=overdue,
+        favorites_only=favorites_only,
+        origin_entity_id=origin_entity_id,
+        branch_id=branch_id,
+        department_id=department_id,
+        person_id=person_id,
+        position_id=position_id,
+        is_copy=is_copy,
+        response_status=response_status,
+        presentation_state=presentation_state,
+        has_attachments=has_attachments,
+        has_links=has_links,
+        date_from=date_from,
+        date_to=date_to,
+        scoped=True,
+    )
     res = reports.search_records(f, kind=kind, limit=None, offset=0)
     path = sv.export_excel(res.rows, kind=kind)
     return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -615,6 +706,11 @@ def api_get_record(kind: str, cid: int):
     out = _record_dict(rec, wf_map.get(cid), favs.get(cid))
     out["target_ids"] = sv.get_targets(cid, kind=kind)
     out["entity_ids"] = sv.record_entity_ids(kind, cid)
+    out["presentations"] = _clean(sv.list_presentations(cid, kind=kind, purpose="present"))
+    out["resp_tasks"] = _clean(sv.list_presentations(cid, kind=kind, purpose="response"))
+    out["task_selection_present"] = _clean(sv.get_task_selection(cid, kind=kind, purpose="present"))
+    out["task_selection_response"] = _clean(sv.get_task_selection(cid, kind=kind, purpose="response"))
+    out["related"] = [_related_brief(r) for r in sv.related_records(cid, kind=kind)]
     return out
 
 
@@ -684,6 +780,66 @@ def api_mark_seen(kind: str, payload: dict[str, Any]):
     return _clean(res)
 
 
+@app.post("/api/records/{kind}/{cid}/unmark-seen")
+def api_unmark_seen(kind: str, cid: int):
+    sv.unmark_seen(cid, kind=kind)
+    return {"ok": True}
+
+
+@app.get("/api/records/{kind}/{cid}/related")
+def api_get_related(kind: str, cid: int):
+    return {"items": [_related_brief(r) for r in sv.related_records(cid, kind=kind)]}
+
+
+@app.post("/api/records/{kind}/{cid}/related")
+def api_link_related(kind: str, cid: int, payload: dict[str, Any]):
+    other_id = int(payload["other_id"])
+    sv.link_records(cid, other_id, kind=kind)
+    return {"ok": True, "items": [_related_brief(r) for r in sv.related_records(cid, kind=kind)]}
+
+
+@app.delete("/api/records/{kind}/{cid}/related/{other_id}")
+def api_unlink_related(kind: str, cid: int, other_id: int):
+    sv.unlink_records(cid, other_id, kind=kind)
+    return {"ok": True, "items": [_related_brief(r) for r in sv.related_records(cid, kind=kind)]}
+
+
+@app.get("/api/records/{kind}/{cid}/history")
+def api_record_history(kind: str, cid: int):
+    logs = sv.record_history(cid, kind=kind)
+    return {
+        "items": [
+            {
+                "id": a.id,
+                "at": _iso(a.timestamp),
+                "username": a.username or "",
+                "action": a.action or "",
+                "details": a.details or "",
+            }
+            for a in logs
+        ]
+    }
+
+
+@app.post("/api/records/{kind}/{cid}/presentations")
+def api_assign_presentation(kind: str, cid: int, payload: dict[str, Any]):
+    target_type = str(payload.get("target_type") or "person")
+    target_ids = [int(x) for x in (payload.get("target_ids") or []) if x]
+    purpose = str(payload.get("purpose") or "present")
+    added = sv.assign_presentation(cid, target_type, target_ids, kind=kind, purpose=purpose)
+    return {"added": added}
+
+
+@app.post("/api/records/{kind}/{cid}/reply")
+def api_create_reply_record(kind: str, cid: int, payload: dict[str, Any]):
+    number = str(payload.get("number") or "").strip()
+    attachments = payload.get("attachments") or None
+    reply_id = sv.create_reply_record(cid, number, kind=kind, attachments=attachments)
+    if payload.get("link", True):
+        sv.link_records(cid, reply_id, kind=kind)
+    return {"id": reply_id}
+
+
 # ---------------------------------------------------------------- Attachments
 @app.post("/api/attachments/upload")
 async def api_upload_attachment(kind: str = Query("correspondence"), file: UploadFile = File(...)):
@@ -698,6 +854,37 @@ async def api_upload_attachment(kind: str = Query("correspondence"), file: Uploa
     with dest.open("wb") as out:
         shutil.copyfileobj(file.file, out)
     return {"name": orig_name, "link": str(dest.resolve())}
+
+
+@app.post("/api/records/{kind}/{cid}/attachments")
+def api_add_attachment(kind: str, cid: int, payload: dict[str, Any]):
+    att_id = sv.add_attachment(
+        cid,
+        str(payload.get("name") or "").strip(),
+        str(payload.get("link") or "").strip(),
+        str(payload.get("description") or "").strip(),
+        kind=kind,
+    )
+    return {"id": att_id}
+
+
+@app.put("/api/attachments/{kind}/{att_id}")
+def api_update_attachment(kind: str, att_id: int, payload: dict[str, Any]):
+    link = payload.get("link")
+    sv.update_attachment(
+        att_id,
+        str(payload.get("name") or "").strip(),
+        str(payload.get("description") or "").strip(),
+        str(link).strip() if link is not None else None,
+        kind=kind,
+    )
+    return {"ok": True}
+
+
+@app.delete("/api/attachments/{kind}/{att_id}")
+def api_remove_attachment(kind: str, att_id: int):
+    sv.remove_attachment(att_id, kind=kind)
+    return {"ok": True}
 
 
 def _load_attachment(kind: str, att_id: int):
@@ -753,6 +940,26 @@ def api_complete_presentation(pid: int, payload: dict[str, Any]):
     reply_id = payload.get("reply_id")
     no_outgoing_note = str(payload.get("no_outgoing_note") or "").strip()
     sv.complete_presentation(pid, int(reply_id) if reply_id else None, no_outgoing_note)
+    return {"ok": True}
+
+
+@app.post("/api/presentations/{pid}/reopen")
+def api_reopen_presentation(pid: int, payload: dict[str, Any]):
+    reason = str(payload.get("reason") or "").strip()
+    sv.reopen_presentation(pid, reason)
+    return {"ok": True}
+
+
+@app.delete("/api/presentations/{pid}")
+def api_remove_presentation(pid: int):
+    sv.remove_presentation(pid)
+    return {"ok": True}
+
+
+@app.put("/api/presentations/{pid}/deadline")
+def api_set_presentation_deadline(pid: int, payload: dict[str, Any]):
+    dl = _parse_dt(payload.get("deadline"))
+    sv.set_presentation_deadline(pid, dl)
     return {"ok": True}
 
 

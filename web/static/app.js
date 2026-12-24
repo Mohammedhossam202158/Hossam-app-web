@@ -1,12 +1,21 @@
 (() => {
   "use strict";
 
+  function defaultRecFilters() {
+    return {
+      text: "", ctype: "", status: "", seen: "", overdue: false, favorites_only: false,
+      origin_entity_id: "", branch_id: "", department_id: "", person_id: "", position_id: "",
+      is_copy: "", response_status: "", presentation_state: "", has_attachments: "", has_links: "",
+      date_from: "", date_to: "", sort: "date_desc", showAdvanced: false,
+    };
+  }
+
   const state = {
     boot: null,
     view: "dashboard",
     filters: {
-      correspondence: { text: "", ctype: "", status: "", seen: "", overdue: false, favorites_only: false },
-      signal: { text: "", ctype: "", status: "", seen: "", overdue: false, favorites_only: false },
+      correspondence: defaultRecFilters(),
+      signal: defaultRecFilters(),
     },
     lookupKind: "entity",
     pollTimer: null,
@@ -155,7 +164,38 @@
     $("#btn-scope-all").classList.toggle("active", state.boot.view_mode === "all");
     updateNotifBadge();
 
-    const warns = state.boot.account_info?.warnings || [];
+    // AccountStrip: الشخص، الفرع، والأعمال الإضافية
+    const info = state.boot.account_info || {};
+    const pills = [];
+    if (info.person_name) pills.push(`<span class="account-pill" title="الشخص المرتبط">👤 ${esc(info.person_name)}</span>`);
+    if (info.branch_name) pills.push(`<span class="account-pill" title="الفرع">🏛 ${esc(info.branch_name)}</span>`);
+    (info.position_names || info.positions || []).forEach((p) => {
+      const pname = typeof p === "string" ? p : (p?.name || "");
+      if (pname) pills.push(`<span class="account-pill" title="عمل إضافي">🏷 ${esc(pname)}</span>`);
+    });
+    const strip = $("#account-strip");
+    if (strip) strip.innerHTML = pills.join("");
+
+    // ViewAsBanner
+    const vab = $("#view-as-banner");
+    if (vab) {
+      if (state.boot.view_as) {
+        vab.innerHTML = `
+          <span>👁 وضع المعاينة (قراءة فقط): تعرض الآن المتابعة والتوزيعات باسم «${esc(state.boot.view_as.label || state.boot.view_as.username || "")}»</span>
+          <button type="button" id="btn-clear-view-as" class="btn btn-sm btn-secondary">إلغاء المعاينة</button>
+        `;
+        vab.classList.remove("hidden");
+        $("#btn-clear-view-as", vab).addEventListener("click", async () => {
+          await api("/api/scope/view-as", { method: "POST", body: { user_id: null } });
+          toast("تم إلغاء وضع عرض حساب الشخص.");
+          await bootstrap();
+        });
+      } else {
+        vab.classList.add("hidden");
+      }
+    }
+
+    const warns = info.warnings || [];
     const wb = $("#account-warnings");
     if (warns.length && state.boot.view_mode === "mine") {
       wb.textContent = warns.join(" • ");
@@ -183,6 +223,25 @@
     $$("#main-nav .nav-item").forEach((btn) => {
       const p = btn.dataset.perm;
       btn.classList.toggle("hidden", Boolean(p && !can(p)));
+    });
+  }
+
+  // Sidebar collapse & Quick refresh
+  const toggleSideBtn = $("#btn-toggle-sidebar");
+  if (toggleSideBtn) {
+    try {
+      if (localStorage.getItem("cs_sidebar_collapsed") === "1") $("#app-shell").classList.add("sidebar-collapsed");
+    } catch (_) {}
+    toggleSideBtn.addEventListener("click", () => {
+      const collapsed = $("#app-shell").classList.toggle("sidebar-collapsed");
+      try { localStorage.setItem("cs_sidebar_collapsed", collapsed ? "1" : "0"); } catch (_) {}
+    });
+  }
+  const refreshBtn = $("#btn-refresh-view");
+  if (refreshBtn) {
+    refreshBtn.addEventListener("click", async () => {
+      await loadView(state.view);
+      toast("تم تحديث البيانات.", "success");
     });
   }
 
@@ -380,9 +439,7 @@
   }
 
   // ---------------------------------------------------------------- 2. Correspondence & Signals
-  async function renderRecords(root, kind) {
-    const label = kind === "signal" ? "الإشارات" : "المكاتبات";
-    const f = state.filters[kind];
+  function buildRecQueryParams(f) {
     const params = new URLSearchParams();
     if (f.text) params.set("text", f.text);
     if (f.ctype) params.set("ctype", f.ctype);
@@ -390,8 +447,55 @@
     if (f.seen) params.set("seen", f.seen);
     if (f.overdue) params.set("overdue", "true");
     if (f.favorites_only) params.set("favorites_only", "true");
+    if (f.origin_entity_id) params.set("origin_entity_id", f.origin_entity_id);
+    if (f.branch_id) params.set("branch_id", f.branch_id);
+    if (f.department_id) params.set("department_id", f.department_id);
+    if (f.person_id) params.set("person_id", f.person_id);
+    if (f.position_id) params.set("position_id", f.position_id);
+    if (f.is_copy) params.set("is_copy", f.is_copy);
+    if (f.response_status) params.set("response_status", f.response_status);
+    if (f.presentation_state) params.set("presentation_state", f.presentation_state);
+    if (f.has_attachments) params.set("has_attachments", f.has_attachments);
+    if (f.has_links) params.set("has_links", f.has_links);
+    if (f.date_from) params.set("date_from", f.date_from);
+    if (f.date_to) params.set("date_to", f.date_to);
+    if (f.sort) params.set("sort", f.sort);
+    return params;
+  }
 
-    const data = await api(`/api/records/${kind}?${params.toString()}`);
+  async function loadRecordLookups() {
+    const [ent, br, dep, per, pos] = await Promise.all([
+      api("/api/lookups/entity?active_only=true"),
+      api("/api/lookups/branch?active_only=true"),
+      api("/api/lookups/department?active_only=true"),
+      api("/api/lookups/person?active_only=true"),
+      api("/api/lookups/position?active_only=true"),
+    ]);
+    return {
+      entities: ent.rows || [],
+      branches: br.rows || [],
+      departments: dep.rows || [],
+      persons: per.rows || [],
+      positions: pos.rows || [],
+    };
+  }
+
+  async function renderRecords(root, kind) {
+    const label = kind === "signal" ? "الإشارات" : "المكاتبات";
+    const f = state.filters[kind];
+    const params = buildRecQueryParams(f);
+
+    const [data, lks] = await Promise.all([
+      api(`/api/records/${kind}?${params.toString()}`),
+      loadRecordLookups(),
+    ]);
+
+    const activeAdvCount = [
+      f.origin_entity_id, f.branch_id, f.department_id, f.person_id, f.position_id,
+      f.is_copy, f.response_status, f.presentation_state, f.has_attachments, f.has_links,
+      f.date_from, f.date_to,
+    ].filter(Boolean).length;
+
     root.innerHTML = `
       <div class="page-header">
         <h2>${label} <span class="badge badge-neutral">${data.total}</span></h2>
@@ -401,26 +505,113 @@
         </div>
       </div>
 
-      <form id="rec-filter-form" class="filter-bar">
-        <input type="search" name="text" value="${esc(f.text)}" placeholder="بحث بالرقم أو العنوان أو الجهة..." />
-        <select name="ctype">
-          <option value="">كل الأنواع</option>
-          <option value="وارد" ${f.ctype === "وارد" ? "selected" : ""}>وارد</option>
-          <option value="صادر" ${f.ctype === "صادر" ? "selected" : ""}>صادر</option>
-        </select>
-        <select name="status">
-          <option value="">كل الحالات</option>
-          ${(state.boot.statuses || []).map((s) => `<option value="${esc(s)}" ${f.status === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
-        </select>
-        <select name="seen">
-          <option value="">الاطلاع (الكل)</option>
-          <option value="unseen" ${f.seen === "unseen" ? "selected" : ""}>جديد (لم يُشاهد)</option>
-          <option value="seen" ${f.seen === "seen" ? "selected" : ""}>شاهدها القائد</option>
-        </select>
-        <label class="check-field"><input type="checkbox" name="overdue" ${f.overdue ? "checked" : ""} /> متأخرة فقط</label>
-        <label class="check-field"><input type="checkbox" name="favorites_only" ${f.favorites_only ? "checked" : ""} /> ⭐ المهمة فقط</label>
-        <button type="submit" class="btn btn-primary btn-sm">بحث</button>
-        <button type="button" id="btn-reset-filters" class="btn btn-ghost btn-sm">مسح</button>
+      <form id="rec-filter-form">
+        <div class="filter-bar">
+          <input type="search" name="text" value="${esc(f.text)}" placeholder="بحث بالرقم أو العنوان أو الجهة..." />
+          <select name="ctype">
+            <option value="">كل الأنواع</option>
+            <option value="وارد" ${f.ctype === "وارد" ? "selected" : ""}>وارد</option>
+            <option value="صادر" ${f.ctype === "صادر" ? "selected" : ""}>صادر</option>
+          </select>
+          <select name="status">
+            <option value="">كل الحالات</option>
+            ${(state.boot.statuses || []).map((s) => `<option value="${esc(s)}" ${f.status === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
+          </select>
+          <select name="seen">
+            <option value="">الاطلاع (الكل)</option>
+            <option value="unseen" ${f.seen === "unseen" ? "selected" : ""}>جديد (لم يُشاهد)</option>
+            <option value="seen" ${f.seen === "seen" ? "selected" : ""}>شاهدها القائد</option>
+          </select>
+          <select name="sort" title="ترتيب النتائج">
+            <option value="date_desc" ${f.sort === "date_desc" ? "selected" : ""}>الأحدث تاريخاً</option>
+            <option value="date_asc" ${f.sort === "date_asc" ? "selected" : ""}>الأقدم تاريخاً</option>
+            <option value="number_desc" ${f.sort === "number_desc" ? "selected" : ""}>الرقم (تنازلي)</option>
+            <option value="number_asc" ${f.sort === "number_asc" ? "selected" : ""}>الرقم (تصاعدي)</option>
+            <option value="updated_desc" ${f.sort === "updated_desc" ? "selected" : ""}>آخر تحديث</option>
+          </select>
+          <label class="check-field"><input type="checkbox" name="overdue" ${f.overdue ? "checked" : ""} /> متأخرة فقط</label>
+          <label class="check-field"><input type="checkbox" name="favorites_only" ${f.favorites_only ? "checked" : ""} /> ⭐ المهمة فقط</label>
+          <button type="button" id="btn-toggle-adv" class="btn btn-secondary btn-sm">
+            فلاتر متقدمة ${activeAdvCount ? `(${activeAdvCount})` : ""} ${f.showAdvanced ? "▴" : "▾"}
+          </button>
+          <button type="submit" class="btn btn-primary btn-sm">بحث</button>
+          <button type="button" id="btn-reset-filters" class="btn btn-ghost btn-sm">مسح</button>
+        </div>
+
+        <div id="adv-filters-panel" class="adv-filters ${f.showAdvanced ? "" : "hidden"}">
+          <label class="field"><span>من تاريخ</span><input type="date" name="date_from" value="${esc(f.date_from)}" /></label>
+          <label class="field"><span>إلى تاريخ</span><input type="date" name="date_to" value="${esc(f.date_to)}" /></label>
+          <label class="field"><span>الجهة</span>
+            <select name="origin_entity_id">
+              <option value="">الكل</option>
+              ${lks.entities.map((e) => `<option value="${e.id}" ${String(f.origin_entity_id) === String(e.id) ? "selected" : ""}>${esc(e.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field"><span>الفرع</span>
+            <select name="branch_id">
+              <option value="">الكل</option>
+              ${lks.branches.map((b) => `<option value="${b.id}" ${String(f.branch_id) === String(b.id) ? "selected" : ""}>${esc(b.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field"><span>القسم</span>
+            <select name="department_id">
+              <option value="">الكل</option>
+              ${lks.departments.map((d) => `<option value="${d.id}" ${String(f.department_id) === String(d.id) ? "selected" : ""}>${esc(d.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field"><span>الشخص</span>
+            <select name="person_id">
+              <option value="">الكل</option>
+              ${lks.persons.map((p) => `<option value="${p.id}" ${String(f.person_id) === String(p.id) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field"><span>العمل الإضافي</span>
+            <select name="position_id">
+              <option value="">الكل</option>
+              ${lks.positions.map((p) => `<option value="${p.id}" ${String(f.position_id) === String(p.id) ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field"><span>حالة الرد</span>
+            <select name="response_status">
+              <option value="">الكل</option>
+              <option value="pending" ${f.response_status === "pending" ? "selected" : ""}>بانتظار الرد</option>
+              <option value="overdue" ${f.response_status === "overdue" ? "selected" : ""}>رد متأخر</option>
+              <option value="issued" ${f.response_status === "issued" ? "selected" : ""}>تم الرد</option>
+              <option value="closed" ${f.response_status === "closed" ? "selected" : ""}>مغلق</option>
+              <option value="missing_deadline" ${f.response_status === "missing_deadline" ? "selected" : ""}>بدون موعد رد</option>
+            </select>
+          </label>
+          <label class="field"><span>حالة العرض</span>
+            <select name="presentation_state">
+              <option value="">الكل</option>
+              <option value="pending" ${f.presentation_state === "pending" ? "selected" : ""}>عرض معلّق</option>
+              <option value="overdue" ${f.presentation_state === "overdue" ? "selected" : ""}>عرض متأخر</option>
+              <option value="completed" ${f.presentation_state === "completed" ? "selected" : ""}>تم العرض</option>
+              <option value="none" ${f.presentation_state === "none" ? "selected" : ""}>بدون عروض</option>
+            </select>
+          </label>
+          <label class="field"><span>أصل / صورة</span>
+            <select name="is_copy">
+              <option value="">الكل</option>
+              <option value="false" ${f.is_copy === "false" ? "selected" : ""}>أصل فقط</option>
+              <option value="true" ${f.is_copy === "true" ? "selected" : ""}>صورة فقط</option>
+            </select>
+          </label>
+          <label class="field"><span>المرفقات</span>
+            <select name="has_attachments">
+              <option value="">الكل</option>
+              <option value="true" ${f.has_attachments === "true" ? "selected" : ""}>بها مرفقات</option>
+              <option value="false" ${f.has_attachments === "false" ? "selected" : ""}>بدون مرفقات</option>
+            </select>
+          </label>
+          <label class="field"><span>الربط بسجلات</span>
+            <select name="has_links">
+              <option value="">الكل</option>
+              <option value="true" ${f.has_links === "true" ? "selected" : ""}>مرتبطة بسجلات</option>
+              <option value="false" ${f.has_links === "false" ? "selected" : ""}>غير مرتبطة</option>
+            </select>
+          </label>
+        </div>
       </form>
 
       <div class="table-wrap">
@@ -434,7 +625,7 @@
               <th>التاريخ</th>
               <th>الجهة</th>
               <th>الحالة</th>
-              <th>المرفقات</th>
+              <th>المرفقات / الربط</th>
               <th>إجراءات</th>
             </tr>
           </thead>
@@ -444,7 +635,10 @@
                 <td>
                   <button class="btn btn-ghost btn-sm fav-btn" data-id="${r.id}" title="تمييز كمهمة">${r.favorites.length ? "⭐" : "☆"}</button>
                 </td>
-                <td><span class="badge ${r.type === "وارد" ? "badge-info" : "badge-neutral"}">${esc(r.type)}</span></td>
+                <td>
+                  <span class="badge ${r.type === "وارد" ? "badge-info" : "badge-neutral"}">${esc(r.type)}</span>
+                  ${r.is_copy ? `<span class="badge badge-neutral" title="صورة">صورة</span>` : ""}
+                </td>
                 <td><strong>${esc(r.number)}</strong></td>
                 <td>
                   <div>${esc(r.title)}</div>
@@ -456,7 +650,11 @@
                   <span class="badge ${r.status === "مغلق" ? "badge-success" : "badge-warning"}">${esc(r.status)}</span>
                   ${r.seen_by_co ? `<span class="badge badge-info" title="شاهدها القائد">👁</span>` : ""}
                 </td>
-                <td>${r.attachments.length ? `<span class="badge badge-neutral">📎 ${r.attachments.length}</span>` : "—"}</td>
+                <td>
+                  ${r.attachments.length ? `<span class="badge badge-neutral">📎 ${r.attachments.length}</span>` : ""}
+                  ${r.related_count ? `<span class="badge badge-info" title="سجلات مرتبطة">🔗 ${r.related_count}</span>` : ""}
+                  ${!r.attachments.length && !r.related_count ? "—" : ""}
+                </td>
                 <td>
                   <div class="actions-row">
                     <button class="btn btn-sm btn-secondary view-rec-btn" data-id="${r.id}">تفاصيل</button>
@@ -471,22 +669,42 @@
       </div>
     `;
 
-    $("#rec-filter-form").addEventListener("submit", (e) => {
+    $("#btn-toggle-adv", root).addEventListener("click", () => {
+      f.showAdvanced = !f.showAdvanced;
+      $("#adv-filters-panel", root).classList.toggle("hidden", !f.showAdvanced);
+      $("#btn-toggle-adv", root).textContent = `فلاتر متقدمة ${activeAdvCount ? `(${activeAdvCount})` : ""} ${f.showAdvanced ? "▴" : "▾"}`;
+    });
+
+    $("#rec-filter-form", root).addEventListener("submit", (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       f.text = String(fd.get("text") || "").trim();
       f.ctype = String(fd.get("ctype") || "");
       f.status = String(fd.get("status") || "");
       f.seen = String(fd.get("seen") || "");
+      f.sort = String(fd.get("sort") || "date_desc");
       f.overdue = fd.get("overdue") === "on";
       f.favorites_only = fd.get("favorites_only") === "on";
+      f.date_from = String(fd.get("date_from") || "");
+      f.date_to = String(fd.get("date_to") || "");
+      f.origin_entity_id = String(fd.get("origin_entity_id") || "");
+      f.branch_id = String(fd.get("branch_id") || "");
+      f.department_id = String(fd.get("department_id") || "");
+      f.person_id = String(fd.get("person_id") || "");
+      f.position_id = String(fd.get("position_id") || "");
+      f.is_copy = String(fd.get("is_copy") || "");
+      f.response_status = String(fd.get("response_status") || "");
+      f.presentation_state = String(fd.get("presentation_state") || "");
+      f.has_attachments = String(fd.get("has_attachments") || "");
+      f.has_links = String(fd.get("has_links") || "");
       renderRecords(root, kind);
     });
-    $("#btn-reset-filters").addEventListener("click", () => {
-      Object.assign(f, { text: "", ctype: "", status: "", seen: "", overdue: false, favorites_only: false });
+    $("#btn-reset-filters", root).addEventListener("click", () => {
+      const keepAdv = f.showAdvanced;
+      Object.assign(f, defaultRecFilters(), { showAdvanced: keepAdv });
       renderRecords(root, kind);
     });
-    const addBtn = $("#btn-add-rec");
+    const addBtn = $("#btn-add-rec", root);
     if (addBtn) addBtn.addEventListener("click", () => openRecordForm(kind, null, () => renderRecords(root, kind)));
 
     $$(".fav-btn", root).forEach((b) => b.addEventListener("click", async () => {
@@ -505,71 +723,448 @@
     }));
   }
 
+  async function openRecordHistoryModal(kind, cid, recNumber, onBack) {
+    const data = await api(`/api/records/${kind}/${cid}/history`);
+    const rows = data.items || [];
+    openModal(`سجل تعديلات ${kind === "signal" ? "الإشارة" : "المكاتبة"} رقم ${recNumber}`, `
+      <div class="form-stack">
+        <div class="actions-row">
+          <button type="button" id="btn-back-to-rec" class="btn btn-secondary btn-sm">← العودة لتفاصيل السجل</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>الوقت</th><th>المستخدم</th><th>الإجراء</th><th>التفاصيل</th></tr></thead>
+            <tbody>
+              ${rows.length ? rows.map((h) => `
+                <tr>
+                  <td>${esc(h.at)}</td>
+                  <td>${esc(h.username)}</td>
+                  <td><span class="badge badge-neutral">${esc(h.action)}</span></td>
+                  <td style="font-size:12px;word-break:break-word">${esc(h.details)}</td>
+                </tr>
+              `).join("") : `<tr><td colspan="4" class="empty-cell">لا يوجد سجل تعديلات.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `);
+    $("#btn-back-to-rec", modal).addEventListener("click", onBack);
+  }
+
+  async function openCreateReplyModal(kind, cid, recNumber, onDone) {
+    const staged = [];
+    openModal(`تسجيل رد صادر على ${kind === "signal" ? "الإشارة" : "المكاتبة"} رقم ${recNumber}`, `
+      <form id="reply-rec-form" class="form-stack">
+        <label class="field">
+          <span>رقم الصادر (الرد)</span>
+          <input name="number" required placeholder="مثال: 205/2026" />
+        </label>
+        <div class="card" style="background:var(--surface-alt)">
+          <div style="font-weight:700;margin-bottom:6px">مرفق الرد (مطلوب مرفق واحد على الأقل)</div>
+          <div class="form-grid">
+            <label class="field"><span>رفع ملف</span><input id="reply-file-up" type="file" /></label>
+            <label class="field"><span>أو مسار/رابط</span><input id="reply-manual-link" type="text" placeholder="Z:\\ملفات\\reply.pdf" /></label>
+          </div>
+          <div id="reply-staged" class="muted" style="font-size:12px;margin-top:6px"></div>
+        </div>
+        <div class="actions-row" style="justify-content:flex-end">
+          <button type="button" id="btn-reply-cancel" class="btn btn-ghost">إلغاء</button>
+          <button type="submit" class="btn btn-primary">إنشاء سجل الرد وربطه</button>
+        </div>
+      </form>
+    `);
+    $("#btn-reply-cancel", modal).addEventListener("click", onDone);
+    $("#reply-file-up", modal).addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      try {
+        const up = await api(`/api/attachments/upload?kind=${kind}`, { method: "POST", body: fd });
+        staged.push({ name: up.name, link: up.link, description: "" });
+        $("#reply-staged", modal).textContent = `جاهز: ${staged.map((x) => x.name).join("، ")}`;
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+    $("#reply-rec-form", modal).addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const num = String(new FormData(e.target).get("number") || "").trim();
+      const ml = $("#reply-manual-link", modal).value.trim();
+      const atts = [...staged];
+      if (ml) atts.push({ name: "", link: ml, description: "" });
+      try {
+        const res = await api(`/api/records/${kind}/${cid}/reply`, {
+          method: "POST",
+          body: { number: num, attachments: atts.length ? atts : null },
+        });
+        toast(`تم إنشاء الرد الصادر رقم ${num} وربطه بالسجل.`, "success");
+        onDone(res.id);
+      } catch (ex) { toast(ex.message, "error"); }
+    });
+  }
+
   async function openRecordDetails(kind, cid, onRefresh) {
-    const r = await api(`/api/records/${kind}/${cid}`);
+    const [r, lks] = await Promise.all([
+      api(`/api/records/${kind}/${cid}`),
+      loadRecordLookups(),
+    ]);
     const canSeen = can("mark_seen") || state.boot.is_commander;
+    const canEdit = can("edit");
+    const canCompleteWf = can("complete_workflow");
+    const canCompleteResp = can("complete_response");
+    const reloadThis = () => openRecordDetails(kind, cid, onRefresh);
+
+    const renderTaskList = (items, isResponse) => {
+      if (!items.length) return `<div class="muted" style="font-size:12px">لا توجد مهام مسجلة.</div>`;
+      return items.map((t) => {
+        const isDone = t.status === "completed";
+        const canComp = isResponse ? canCompleteResp : canCompleteWf;
+        return `
+          <div class="att-item">
+            <div>
+              <div><strong>${esc(t.target_name || t.label || `#${t.id}`)}</strong>
+                <span class="badge ${isDone ? "badge-success" : "badge-warning"}">${isDone ? "مكتمل" : "معلّق"}</span>
+              </div>
+              <div class="muted" style="font-size:11px">
+                ${t.deadline ? `الموعد: ${esc(t.deadline)}` : "بدون موعد محدد"}
+                ${t.no_outgoing_note ? ` • ملاحظة: ${esc(t.no_outgoing_note)}` : ""}
+              </div>
+            </div>
+            <div class="actions-row">
+              ${!isDone && canComp ? `<button class="btn btn-sm btn-primary wf-complete-btn" data-pid="${t.id}">✔ إتمام</button>` : ""}
+              ${isDone && canCompleteWf ? `<button class="btn btn-sm btn-secondary wf-reopen-btn" data-pid="${t.id}">↺ إعادة فتح</button>` : ""}
+              ${canEdit ? `<button class="btn btn-sm btn-ghost wf-deadline-btn" data-pid="${t.id}" data-dl="${esc(t.deadline || "")}">📅 موعد</button>` : ""}
+              ${canEdit ? `<button class="btn btn-sm btn-danger-outline wf-del-btn" data-pid="${t.id}">🗑</button>` : ""}
+            </div>
+          </div>
+        `;
+      }).join("");
+    };
+
     openModal(`${kind === "signal" ? "إشارة" : "مكاتبة"} رقم ${r.number}`, `
       <div class="form-stack">
         <div class="form-grid">
-          <div><span class="muted">النوع:</span> <strong>${esc(r.type)}</strong></div>
+          <div><span class="muted">النوع:</span> <strong>${esc(r.type)}${r.is_copy ? " (صورة)" : ""}</strong></div>
           <div><span class="muted">التاريخ:</span> <strong>${esc(r.correspondence_date || "—")}</strong></div>
           <div><span class="muted">الجهة:</span> <strong>${esc(r.party || "—")}</strong></div>
           <div><span class="muted">الحالة:</span> <strong>${esc(r.status)}</strong></div>
+          ${r.received_at ? `<div><span class="muted">تاريخ الاستلام:</span> <strong>${esc(r.received_at)} ${esc(r.received_time || "")}</strong></div>` : ""}
+          ${r.response_required ? `<div><span class="muted">الرد:</span> <strong>${r.response_immediate ? "فوري" : (r.response_deadline || "مطلوب")}</strong></div>` : ""}
+          ${r.presentation_required ? `<div><span class="muted">العرض:</span> <strong>${r.presentation_immediate ? "فوري" : (r.presentation_deadline || "مطلوب")}</strong></div>` : ""}
+          ${r.created_by ? `<div><span class="muted">أُنشئ بواسطة:</span> <strong>${esc(r.created_by)}</strong></div>` : ""}
         </div>
         <div><span class="muted">العنوان:</span> <strong>${esc(r.title)}</strong></div>
         ${r.notes ? `<div><span class="muted">ملاحظات:</span><div>${esc(r.notes)}</div></div>` : ""}
 
-        <div class="actions-row">
+        <div class="actions-row" style="flex-wrap:wrap">
           ${canSeen && !r.seen_by_co ? `<button id="btn-mark-seen-one" class="btn btn-primary btn-sm">👁 تعليم (شاهدها القائد)</button>` : ""}
+          ${canSeen && r.seen_by_co ? `<button id="btn-unmark-seen-one" class="btn btn-ghost btn-sm">إلغاء (شاهدها القائد)</button>` : ""}
+          ${canEdit ? `<button id="btn-detail-edit" class="btn btn-secondary btn-sm">✏️ تعديل السجل</button>` : ""}
+          ${can("create") && r.type === "وارد" ? `<button id="btn-create-reply" class="btn btn-secondary btn-sm">↩️ تسجيل رد صادر</button>` : ""}
+          <button id="btn-rec-history" class="btn btn-ghost btn-sm">📜 سجل التعديلات</button>
         </div>
 
-        <div>
-          <h4 style="margin:8px 0">المرفقات (${r.attachments.length})</h4>
+        <div class="detail-section">
+          <h4>المرفقات (${r.attachments.length})</h4>
           <div class="form-stack">
             ${r.attachments.length ? r.attachments.map((a) => `
               <div class="att-item">
                 <div>
                   <div><strong>📎 ${esc(a.file_name || a.display_path)}</strong></div>
+                  ${a.description ? `<div class="muted" style="font-size:11px">${esc(a.description)}</div>` : ""}
                   <div class="muted" style="font-size:11px;word-break:break-all">${esc(a.display_path)}</div>
                 </div>
                 <div class="actions-row">
                   <a class="btn btn-sm btn-primary" href="${authedUrl(`/api/attachments/${kind}/${a.id}/file`)}" target="_blank">معاينة</a>
                   <a class="btn btn-sm btn-secondary" href="${authedUrl(`/api/attachments/${kind}/${a.id}/file?download=true`)}">تنزيل</a>
                   <button class="btn btn-sm btn-ghost open-local-btn" data-id="${a.id}" title="فتح الملف على جهازك المحلي">فتح على الجهاز</button>
+                  ${canEdit ? `<button class="btn btn-sm btn-ghost edit-att-btn" data-id="${a.id}" data-name="${esc(a.file_name)}" data-desc="${esc(a.description)}" data-link="${esc(a.display_path)}">✏️</button>` : ""}
+                  ${canEdit ? `<button class="btn btn-sm btn-danger-outline del-att-btn" data-id="${a.id}">🗑</button>` : ""}
                 </div>
               </div>
-            `).join("") : `<div class="muted">لا توجد مرفقات.</div>`}
+            `).join("") : `<div class="muted" style="font-size:12px">لا توجد مرفقات.</div>`}
+            ${canEdit ? `
+              <div class="actions-row" style="margin-top:6px;flex-wrap:wrap">
+                <input id="quick-att-file" type="file" style="max-width:220px" />
+                <input id="quick-att-link" type="text" placeholder="أو مسار/رابط مرفق..." style="flex:1;min-width:180px" />
+                <button type="button" id="btn-quick-att-add" class="btn btn-sm btn-secondary">+ إضافة مرفق</button>
+              </div>
+            ` : ""}
+          </div>
+        </div>
+
+        <div class="detail-section">
+          <h4>العروض (${(r.presentations || []).length}) ومهام الرد (${(r.resp_tasks || []).length})</h4>
+          <div class="form-stack">
+            <div class="muted" style="font-size:12px;font-weight:700">العروض:</div>
+            ${renderTaskList(r.presentations || [], false)}
+            <div class="muted" style="font-size:12px;font-weight:700;margin-top:6px">مهام الرد:</div>
+            ${renderTaskList(r.resp_tasks || [], true)}
+            ${canEdit ? `
+              <form id="assign-task-form" class="actions-row" style="margin-top:8px;flex-wrap:wrap">
+                <select name="purpose" class="select-sm">
+                  <option value="present">عرض</option>
+                  <option value="response">مهمة رد</option>
+                </select>
+                <select name="target_type" id="assign-target-type" class="select-sm">
+                  <option value="person">شخص</option>
+                  <option value="branch">فرع</option>
+                  <option value="position">عمل إضافي</option>
+                </select>
+                <select name="target_id" id="assign-target-id" class="select-sm" style="min-width:160px">
+                  ${lks.persons.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}
+                </select>
+                <button type="submit" class="btn btn-sm btn-primary">+ إسناد</button>
+              </form>
+            ` : ""}
+          </div>
+        </div>
+
+        <div class="detail-section">
+          <h4>السجلات المرتبطة (${(r.related || []).length})</h4>
+          <div class="form-stack">
+            ${(r.related || []).length ? (r.related || []).map((rel) => `
+              <div class="att-item">
+                <div>
+                  <button type="button" class="btn btn-ghost btn-sm jump-rel-btn" data-id="${rel.id}">
+                    🔗 <strong>${esc(rel.type)} ${esc(rel.number)}</strong> — ${esc(rel.title)}
+                  </button>
+                  <span class="muted" style="font-size:11px">${esc(rel.date || "")}</span>
+                </div>
+                ${canEdit ? `<button type="button" class="btn btn-sm btn-danger-outline unlink-rel-btn" data-id="${rel.id}">فك الربط</button>` : ""}
+              </div>
+            `).join("") : `<div class="muted" style="font-size:12px">لا توجد سجلات مرتبطة.</div>`}
+            ${canEdit ? `
+              <div class="actions-row" style="margin-top:6px;flex-wrap:wrap">
+                <input id="rel-search-input" type="search" placeholder="ابحث برقم أو عنوان سجل لربطه..." style="flex:1;min-width:180px" />
+                <button type="button" id="btn-rel-search" class="btn btn-sm btn-secondary">بحث للربط</button>
+              </div>
+              <div id="rel-search-results" class="form-stack"></div>
+            ` : ""}
           </div>
         </div>
       </div>
     `);
+
     const seenBtn = $("#btn-mark-seen-one", modal);
     if (seenBtn) {
       seenBtn.addEventListener("click", async () => {
         try {
           await api(`/api/records/${kind}/mark-seen`, { method: "POST", body: { ids: [cid] } });
           toast("تم التعليم كـ شاهدها القائد.", "success");
-          closeModal();
           onRefresh();
+          reloadThis();
         } catch (ex) { toast(ex.message, "error"); }
       });
     }
+    const unseenBtn = $("#btn-unmark-seen-one", modal);
+    if (unseenBtn) {
+      unseenBtn.addEventListener("click", async () => {
+        try {
+          await api(`/api/records/${kind}/${cid}/unmark-seen`, { method: "POST" });
+          toast("تم إلغاء علامة المشاهدة.", "success");
+          onRefresh();
+          reloadThis();
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }
+    const editBtn = $("#btn-detail-edit", modal);
+    if (editBtn) editBtn.addEventListener("click", () => openRecordForm(kind, cid, () => { onRefresh(); reloadThis(); }));
+
+    const replyBtn = $("#btn-create-reply", modal);
+    if (replyBtn) replyBtn.addEventListener("click", () => openCreateReplyModal(kind, cid, r.number, () => { onRefresh(); reloadThis(); }));
+
+    $("#btn-rec-history", modal).addEventListener("click", () => openRecordHistoryModal(kind, cid, r.number, reloadThis));
+
     $$(".open-local-btn", modal).forEach((b) => b.addEventListener("click", async () => {
       try {
         await api(`/api/attachments/${kind}/${b.dataset.id}/open-local`, { method: "POST" });
         toast("تم فتح الملف على جهازك.", "success");
       } catch (ex) { toast(ex.message, "error"); }
     }));
+
+    $$(".edit-att-btn", modal).forEach((b) => b.addEventListener("click", () => {
+      openModal("تعديل بيانات المرفق", `
+        <form id="edit-att-form" class="form-stack">
+          <label class="field"><span>اسم المرفق</span><input name="name" required value="${esc(b.dataset.name)}" /></label>
+          <label class="field"><span>الوصف</span><input name="description" value="${esc(b.dataset.desc)}" /></label>
+          <label class="field"><span>المسار / الرابط</span><input name="link" value="${esc(b.dataset.link)}" /></label>
+          <div class="actions-row" style="justify-content:flex-end">
+            <button type="button" id="btn-att-cancel" class="btn btn-ghost">إلغاء</button>
+            <button type="submit" class="btn btn-primary">حفظ</button>
+          </div>
+        </form>
+      `);
+      $("#btn-att-cancel", modal).addEventListener("click", reloadThis);
+      $("#edit-att-form", modal).addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api(`/api/attachments/${kind}/${b.dataset.id}`, { method: "PUT", body: Object.fromEntries(new FormData(e.target).entries()) });
+          toast("تم تحديث المرفق.", "success");
+          onRefresh();
+          reloadThis();
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }));
+
+    $$(".del-att-btn", modal).forEach((b) => b.addEventListener("click", async () => {
+      if (!(await confirmAction("حذف هذا المرفق من السجل؟"))) return;
+      try {
+        await api(`/api/attachments/${kind}/${b.dataset.id}`, { method: "DELETE" });
+        toast("تم حذف المرفق.", "success");
+        onRefresh();
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+
+    const quickAddBtn = $("#btn-quick-att-add", modal);
+    if (quickAddBtn) {
+      quickAddBtn.addEventListener("click", async () => {
+        const fInput = $("#quick-att-file", modal);
+        const lInput = $("#quick-att-link", modal);
+        try {
+          if (fInput.files?.[0]) {
+            const fd = new FormData();
+            fd.append("file", fInput.files[0]);
+            const up = await api(`/api/attachments/upload?kind=${kind}`, { method: "POST", body: fd });
+            await api(`/api/records/${kind}/${cid}/attachments`, { method: "POST", body: { name: up.name, link: up.link, description: "" } });
+          } else if (lInput.value.trim()) {
+            await api(`/api/records/${kind}/${cid}/attachments`, { method: "POST", body: { name: "", link: lInput.value.trim(), description: "" } });
+          } else {
+            toast("اختر ملفاً أو اكتب مساراً أولاً.", "error");
+            return;
+          }
+          toast("تمت إضافة المرفق.", "success");
+          onRefresh();
+          reloadThis();
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }
+
+    // Presentations & Response Tasks actions
+    const targetTypeSel = $("#assign-target-type", modal);
+    const targetIdSel = $("#assign-target-id", modal);
+    if (targetTypeSel && targetIdSel) {
+      targetTypeSel.addEventListener("change", () => {
+        const map = { person: lks.persons, branch: lks.branches, position: lks.positions };
+        const arr = map[targetTypeSel.value] || [];
+        targetIdSel.innerHTML = arr.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join("");
+      });
+    }
+    const assignForm = $("#assign-task-form", modal);
+    if (assignForm) {
+      assignForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const tid = Number(fd.get("target_id") || 0);
+        if (!tid) return;
+        try {
+          await api(`/api/records/${kind}/${cid}/presentations`, {
+            method: "POST",
+            body: { purpose: fd.get("purpose"), target_type: fd.get("target_type"), target_ids: [tid] },
+          });
+          toast("تم الإسناد بنجاح.", "success");
+          onRefresh();
+          reloadThis();
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }
+
+    $$(".wf-complete-btn", modal).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/presentations/${b.dataset.pid}/complete`, { method: "POST", body: { no_outgoing_note: "تم الإنجاز" } });
+        toast("تم الإتمام.", "success");
+        onRefresh();
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+    $$(".wf-reopen-btn", modal).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/presentations/${b.dataset.pid}/reopen`, { method: "POST", body: { reason: "إعادة فتح للمراجعة" } });
+        toast("تمت إعادة الفتح.", "success");
+        onRefresh();
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+    $$(".wf-deadline-btn", modal).forEach((b) => b.addEventListener("click", () => {
+      const cur = (b.dataset.dl || "").slice(0, 10);
+      openModal("تحديد موعد نهائي", `
+        <form id="dl-form" class="form-stack">
+          <label class="field"><span>التاريخ (اتركه فارغاً لإلغاء الموعد)</span><input type="date" name="deadline" value="${esc(cur)}" /></label>
+          <div class="actions-row" style="justify-content:flex-end">
+            <button type="button" id="btn-dl-cancel" class="btn btn-ghost">إلغاء</button>
+            <button type="submit" class="btn btn-primary">حفظ الموعد</button>
+          </div>
+        </form>
+      `);
+      $("#btn-dl-cancel", modal).addEventListener("click", reloadThis);
+      $("#dl-form", modal).addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const dl = String(new FormData(e.target).get("deadline") || "").trim();
+        try {
+          await api(`/api/presentations/${b.dataset.pid}/deadline`, { method: "PUT", body: { deadline: dl || null } });
+          toast("تم تحديث الموعد.", "success");
+          onRefresh();
+          reloadThis();
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }));
+    $$(".wf-del-btn", modal).forEach((b) => b.addEventListener("click", async () => {
+      if (!(await confirmAction("حذف هذه المهمة؟"))) return;
+      try {
+        await api(`/api/presentations/${b.dataset.pid}`, { method: "DELETE" });
+        toast("تم حذف المهمة.", "success");
+        onRefresh();
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+
+    // Related records actions
+    $$(".jump-rel-btn", modal).forEach((b) => b.addEventListener("click", () => openRecordDetails(kind, Number(b.dataset.id), onRefresh)));
+    $$(".unlink-rel-btn", modal).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/records/${kind}/${cid}/related/${b.dataset.id}`, { method: "DELETE" });
+        toast("تم فك الربط.", "success");
+        onRefresh();
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+    const relSearchBtn = $("#btn-rel-search", modal);
+    if (relSearchBtn) {
+      relSearchBtn.addEventListener("click", async () => {
+        const q = $("#rel-search-input", modal).value.trim();
+        if (!q) return;
+        const found = await api(`/api/records/${kind}?text=${encodeURIComponent(q)}&limit=10`);
+        const box = $("#rel-search-results", modal);
+        const candidates = (found.rows || []).filter((x) => x.id !== cid);
+        box.innerHTML = candidates.length ? candidates.map((c) => `
+          <div class="att-item">
+            <span><strong>${esc(c.type)} ${esc(c.number)}</strong> — ${esc(c.title)}</span>
+            <button type="button" class="btn btn-sm btn-primary do-link-btn" data-id="${c.id}">+ ربط</button>
+          </div>
+        `).join("") : `<div class="muted" style="font-size:12px">لا توجد نتائج مطابقة.</div>`;
+        $$(".do-link-btn", box).forEach((lb) => lb.addEventListener("click", async () => {
+          try {
+            await api(`/api/records/${kind}/${cid}/related`, { method: "POST", body: { other_id: Number(lb.dataset.id) } });
+            toast("تم ربط السجل بنجاح.", "success");
+            onRefresh();
+            reloadThis();
+          } catch (ex) { toast(ex.message, "error"); }
+        }));
+      });
+    }
   }
 
   async function openRecordForm(kind, cid, onSaved) {
-    const [entitiesRes, existing] = await Promise.all([
-      api("/api/lookups/entity?active_only=true"),
+    const [lks, existing] = await Promise.all([
+      loadRecordLookups(),
       cid ? api(`/api/records/${kind}/${cid}`) : Promise.resolve(null),
     ]);
-    const entities = entitiesRes.rows || [];
     const r = existing || { type: "وارد", status: "قيد المتابعة", correspondence_date: new Date().toISOString().slice(0, 10) };
     const stagedLinks = [];
+    const curTargets = r.target_ids || { branch: [], person: [], position: [] };
+    const selBranches = new Set(curTargets.branch || []);
+    const selPersons = new Set(curTargets.person || []);
+    const selPositions = new Set(curTargets.position || []);
 
     openModal(cid ? "تعديل سجل" : `إضافة ${kind === "signal" ? "إشارة" : "مكاتبة"} جديدة`, `
       <form id="rec-edit-form" class="form-stack">
@@ -605,7 +1200,7 @@
             <span>الجهة (المرسِلة للوارد / المستلِمة للصادر)</span>
             <select name="party_entity_id">
               <option value="">— اختر جهة —</option>
-              ${entities.map((e) => {
+              ${lks.entities.map((e) => {
                 const selId = r.type === "وارد" ? r.origin_entity_id : r.recipient_entity_id;
                 return `<option value="${e.id}" ${selId === e.id ? "selected" : ""}>${esc(e.name)}</option>`;
               }).join("")}
@@ -615,11 +1210,71 @@
             <span>تاريخ الاستلام (للوارد)</span>
             <input name="received_at" type="date" value="${esc(r.received_at || "")}" />
           </label>
+          <label class="field">
+            <span>وقت الاستلام</span>
+            <input name="received_time" type="time" value="${esc(r.received_time || "")}" />
+          </label>
+          <label class="check-field" style="align-self:end;padding-bottom:8px">
+            <input type="checkbox" name="is_copy" ${r.is_copy ? "checked" : ""} /> صورة / نسخة
+          </label>
         </div>
+
+        <div class="detail-section">
+          <h4>الرد والعرض والمواعيد النهائية</h4>
+          <div class="form-grid">
+            <label class="check-field"><input type="checkbox" name="response_required" ${r.response_required ? "checked" : ""} /> يتطلب رد</label>
+            <label class="check-field"><input type="checkbox" name="response_immediate" ${r.response_immediate ? "checked" : ""} /> رد فوري</label>
+            <label class="field"><span>موعد الرد</span><input type="date" name="response_deadline" value="${esc((r.response_deadline || "").slice(0, 10))}" /></label>
+          </div>
+          <div class="form-grid" style="margin-top:8px">
+            <label class="check-field"><input type="checkbox" name="presentation_required" ${r.presentation_required ? "checked" : ""} /> يتطلب عرض</label>
+            <label class="check-field"><input type="checkbox" name="presentation_immediate" ${r.presentation_immediate ? "checked" : ""} /> عرض فوري</label>
+            <label class="field"><span>موعد العرض</span><input type="date" name="presentation_deadline" value="${esc((r.presentation_deadline || "").slice(0, 10))}" /></label>
+          </div>
+        </div>
+
+        <div class="detail-section">
+          <h4>التوزيع الإلكتروني (الأفرع / الأشخاص / الأعمال الإضافية)</h4>
+          <div class="form-stack">
+            <div>
+              <div class="muted" style="font-size:12px;margin-bottom:4px">الأفرع:</div>
+              <div class="chip-list">
+                ${lks.branches.map((b) => `<label class="chip-check"><input type="checkbox" name="target_branch" value="${b.id}" ${selBranches.has(b.id) ? "checked" : ""} /> ${esc(b.name)}</label>`).join("") || `<span class="muted">لا توجد أفرع</span>`}
+              </div>
+            </div>
+            <div>
+              <div class="muted" style="font-size:12px;margin-bottom:4px">الأشخاص:</div>
+              <div class="chip-list">
+                ${lks.persons.map((p) => `<label class="chip-check"><input type="checkbox" name="target_person" value="${p.id}" ${selPersons.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">لا يوجد أشخاص</span>`}
+              </div>
+            </div>
+            <div>
+              <div class="muted" style="font-size:12px;margin-bottom:4px">الأعمال الإضافية:</div>
+              <div class="chip-list">
+                ${lks.positions.map((p) => `<label class="chip-check"><input type="checkbox" name="target_position" value="${p.id}" ${selPositions.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">لا توجد أعمال إضافية</span>`}
+              </div>
+            </div>
+          </div>
+        </div>
+
         <label class="field">
           <span>ملاحظات</span>
           <textarea name="notes">${esc(r.notes || "")}</textarea>
         </label>
+
+        ${(r.attachments || []).length ? `
+          <div class="detail-section">
+            <h4>المرفقات الحالية (حدد لحذفها عند الحفظ)</h4>
+            <div class="form-stack">
+              ${r.attachments.map((a) => `
+                <label class="check-field">
+                  <input type="checkbox" name="remove_att" value="${a.id}" />
+                  🗑 حذف: <strong>${esc(a.file_name || a.display_path)}</strong>
+                </label>
+              `).join("")}
+            </div>
+          </div>
+        ` : ""}
 
         <div class="card" style="background:var(--surface-alt)">
           <div style="font-weight:700;margin-bottom:8px">إضافة مرفق (اختياري)</div>
@@ -665,6 +1320,12 @@
       const manualLink = $("#rec-link-input", modal).value.trim();
       const newLinks = [...stagedLinks];
       if (manualLink) newLinks.push({ name: "", link: manualLink, description: "" });
+      const removedIds = fd.getAll("remove_att").map(Number).filter(Boolean);
+      const targets = {
+        branch: fd.getAll("target_branch").map(Number).filter(Boolean),
+        person: fd.getAll("target_person").map(Number).filter(Boolean),
+        position: fd.getAll("target_position").map(Number).filter(Boolean),
+      };
 
       const payload = {
         type: ctype,
@@ -673,11 +1334,20 @@
         correspondence_date: String(fd.get("correspondence_date") || ""),
         status: String(fd.get("status") || "قيد المتابعة"),
         notes: String(fd.get("notes") || "").trim(),
+        is_copy: fd.get("is_copy") === "on",
         received_at: ctype === "وارد" ? (String(fd.get("received_at") || "") || null) : null,
+        received_time: ctype === "وارد" ? (String(fd.get("received_time") || "") || null) : null,
         origin_entity_id: ctype === "وارد" ? partyId : null,
         recipient_entity_id: ctype === "صادر" ? partyId : null,
+        response_required: fd.get("response_required") === "on",
+        response_immediate: fd.get("response_immediate") === "on",
+        response_deadline: String(fd.get("response_deadline") || "") || null,
+        presentation_required: fd.get("presentation_required") === "on",
+        presentation_immediate: fd.get("presentation_immediate") === "on",
+        presentation_deadline: String(fd.get("presentation_deadline") || "") || null,
+        targets,
         new_links: newLinks,
-        removed_ids: [],
+        removed_ids: removedIds,
       };
       try {
         await api(cid ? `/api/records/${kind}/${cid}` : `/api/records/${kind}`, {
