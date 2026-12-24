@@ -158,7 +158,8 @@ def describe_filters(types, date_from, date_to, party, selected_all: bool) -> st
 
 _CSS = ("body { font-family: 'Cairo', 'Segoe UI', Tahoma, Arial; font-size: 10pt; color: #111827; } h1 { color: #14284b; font-size: 17pt; } "
         "h2 { color: #14284b; font-size: 13pt; } p.meta { color: #475569; } th { color: #ffffff; font-size: 9pt; } td { font-size: 9pt; } "
-        ".late { color: #c62828; font-weight: bold; }")
+        ".late { color: #c62828; font-weight: bold; } "
+        ".dlp-stamp { color: #64748b; font-size: 8pt; border-top: 1px dashed #cbd5e1; padding-top: 4pt; margin-top: 10pt; text-align: center; }")
 _WORD_CSS = ("@page WordSection1 { size: 841.9pt 595.3pt; mso-page-orientation: landscape; margin: 36pt; } "
              "div.WordSection1 { page: WordSection1; } table { border-collapse: collapse; } td, th { border: 1px solid #94a3b8; padding: 3pt; }")
 
@@ -169,8 +170,11 @@ def build_html(grouped: dict, meta: dict, word: bool = False) -> str:
     selected = [k for k in TYPES if k in meta["types"]]
     counts = summary(grouped)
     total = sum(counts[k] for k in selected)
+    by_label = esc(meta.get("by") or "—")
+    gen_str = _fmt(meta["generated_at"])
+    dlp_line = f"سري — للاستخدام الداخلي فقط | أصدره: {by_label} | {gen_str}"
     body = [f"<h1>{esc(meta['title'])}</h1>",
-            f"<p class='meta'>تاريخ الإصدار: {_fmt(meta['generated_at'])} — أصدره: {esc(meta.get('by') or '—')}<br>{esc(meta['filters'])}</p>",
+            f"<p class='meta'>تاريخ الإصدار: {gen_str} — أصدره: {by_label}<br>{esc(meta['filters'])}</p>",
             "<table border='1' cellspacing='0' cellpadding='5' width='60%'><tr bgcolor='#14284b'><th>نوع المتابعة</th><th>العدد</th></tr>"]
     body += [f"<tr><td>{esc(TYPES[k])}</td><td align='center'>{counts[k]}</td></tr>" for k in selected]
     body.append(f"<tr bgcolor='#e2e8f0'><td><b>الإجمالي</b></td><td align='center'><b>{total}</b></td></tr></table>")
@@ -190,6 +194,7 @@ def build_html(grouped: dict, meta: dict, word: bool = False) -> str:
             body.append("<tr>" + "".join(f"<td>{esc(str(c))}</td>" for c in plain) + delay_cell
                         + f"<td>{esc(r['required'])}</td><td>{esc(r['status'])}</td></tr>")
         body.append("</table>")
+    body.append(f"<p class='dlp-stamp'>{dlp_line}</p>")
     if word:
         head = ("<meta charset='utf-8'><!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom></w:WordDocument></xml><![endif]-->"
                 f"<style>{_CSS}{_WORD_CSS}</style>")

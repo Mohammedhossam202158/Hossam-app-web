@@ -140,7 +140,8 @@ def total_rows(data: dict) -> int:
 # ---------------------------------------------------------------- HTML (RTL) و Word و PDF
 _CSS = ("body { font-family: 'Cairo', 'Segoe UI', Tahoma, Arial; direction: rtl; } h1 { color: #14284b; font-size: 17pt; } "
         "h2 { color: #14284b; font-size: 13pt; } p.meta { color: #475569; } p.note { color: #64748b; font-size: 9pt; } "
-        "th { color: #ffffff; font-size: 10pt; } td { font-size: 10pt; }")
+        "th { color: #ffffff; font-size: 10pt; } td { font-size: 10pt; } "
+        ".dlp-stamp { color: #64748b; font-size: 8pt; border-top: 1px dashed #cbd5e1; padding-top: 4pt; margin-top: 10pt; text-align: center; }")
 _WORD_CSS = ("@page WordSection1 { size: 595.3pt 841.9pt; mso-page-orientation: portrait; margin: 40pt; } "
              "div.WordSection1 { page: WordSection1; } table { border-collapse: collapse; } td, th { border: 1px solid #94a3b8; padding: 3pt; }")
 
@@ -157,8 +158,11 @@ def _width(i: int, name: str, columns: list[str]) -> str:
 def build_html(data: dict, word: bool = False) -> str:
     esc = _html.escape
     meta = data["meta"]
+    by_label = esc(meta.get("by") or "—")
+    gen_str = _fmt(meta["generated_at"])
+    dlp_line = f"سري — للاستخدام الداخلي فقط | أصدره: {by_label} | {gen_str}"
     body = [f"<h1>{esc(data['title'])}</h1>",
-            f"<p class='meta'>تاريخ الإصدار: {_fmt(meta['generated_at'])} — أصدره: {esc(meta.get('by') or '—')}"
+            f"<p class='meta'>تاريخ الإصدار: {gen_str} — أصدره: {by_label}"
             + (f"<br>{esc(meta['filters'])}" if meta.get("filters") else "") + "</p>"]
     for sec in data["sections"]:
         body.append(f"<h2>{esc(sec['heading'])}</h2>")
@@ -172,6 +176,7 @@ def build_html(data: dict, word: bool = False) -> str:
             body.append("</table>")
         if sec.get("note"):
             body.append(f"<p class='note'>{esc(sec['note'])}</p>")
+    body.append(f"<p class='dlp-stamp'>{dlp_line}</p>")
     if word:
         head = ("<meta charset='utf-8'><!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>100</w:Zoom></w:WordDocument></xml><![endif]-->"
                 f"<style>{_CSS}{_WORD_CSS}</style>")

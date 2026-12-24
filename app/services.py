@@ -12,6 +12,7 @@ import socket
 import sqlite3
 import subprocess
 import tempfile
+import time
 import uuid
 import webbrowser
 import zipfile
@@ -189,16 +190,61 @@ def create_user(username: str, full_name: str, password: str, role: str,
         _audit(s, "user_create", "user", user.id, details)
 
 
-def authenticate(username: str, password: str) -> tuple[bool, str]:
+_LOGIN_LOCKOUTS: dict[str, dict[str, float]] = {}
+
+
+def _desktop_max_attempts() -> int:
+    try:
+        return max(3, int(os.environ.get("CORRESPONDENCE_MAX_LOGIN_ATTEMPTS", "5")))
+    except ValueError:
+        return 5
+
+
+def _desktop_lockout_seconds() -> int:
+    try:
+        return max(60, int(os.environ.get("CORRESPONDENCE_LOCKOUT_MINUTES", "15")) * 60)
+    except ValueError:
+        return 900
+
+
+def reset_login_lockout(username: str | None = None) -> None:
+    """مسح عداد المحاولات الفاشلة (للاختبارات أو بعد إعادة التعيين)."""
+    if username is None:
+        _LOGIN_LOCKOUTS.clear()
+    else:
+        _LOGIN_LOCKOUTS.pop(username.strip().lower(), None)
+
+
+def authenticate(username: str, password: str, *, enforce_lockout: bool = False) -> tuple[bool, str]:
     """تسجيل الدخول. يرجع (نجح؟، رسالة). الرسالة عامة حتى لا تكشف وجود الحساب."""
     failed = "اسم المستخدم أو كلمة المرور غير صحيحة، أو الحساب غير مفعّل."
     username = username.strip()
+    key = username.lower()
+    now_ts = time.monotonic()
+    if enforce_lockout and key:
+        entry = _LOGIN_LOCKOUTS.get(key)
+        if entry and entry.get("until", 0.0) > now_ts:
+            rem = max(1, int((entry["until"] - now_ts + 59) // 60))
+            return False, f"تم قفل تسجيل الدخول مؤقتًا لكثرة المحاولات الفاشلة. أعد المحاولة بعد {rem} دقيقة."
     with Session() as s, s.begin():
-        user = s.scalars(select(User).where(func.lower(User.username) == username.lower())).first()
+        user = s.scalars(select(User).where(func.lower(User.username) == key)).first()
         if user is None or not user.is_active or not security.verify_password(password, user.password_hash):
             _audit(s, "login_failed", "user", user.id if user else None, {"المستخدم": username[:60]},
                    user=CurrentUser(user.id, user.username, "", user.role) if user else None)
+            if enforce_lockout and key:
+                entry = _LOGIN_LOCKOUTS.get(key) or {"count": 0, "until": 0.0}
+                if entry.get("until", 0.0) <= now_ts and entry.get("count", 0) >= _desktop_max_attempts():
+                    entry = {"count": 0, "until": 0.0}
+                entry["count"] = int(entry.get("count", 0)) + 1
+                if entry["count"] >= _desktop_max_attempts():
+                    entry["until"] = now_ts + _desktop_lockout_seconds()
+                    _LOGIN_LOCKOUTS[key] = entry
+                    mins = max(1, _desktop_lockout_seconds() // 60)
+                    return False, f"تم قفل تسجيل الدخول مؤقتًا لمدة {mins} دقيقة بعد عدة محاولات فاشلة."
+                _LOGIN_LOCKOUTS[key] = entry
             return False, failed
+        if enforce_lockout and key:
+            _LOGIN_LOCKOUTS.pop(key, None)
         user.last_login = clock.now()
         security.login(CurrentUser(user.id, user.username, user.full_name, user.role, user.person_id, user.branch_id))
         _audit(s, "login", "user", user.id)
@@ -2235,45 +2281,111 @@ def _attachments_index(db: Path, tmp: Path) -> tuple[Path, Path]:
     return csv_path, xlsx_path
 
 
-def inspect_backup_archive(path) -> dict:
-    """يقرأ بيانات النسخة (تاريخ، عدد السجلات...) بدون استعادتها، ويتأكد أن ملف ZIP غير فارغ وسليم ويحتوي على القاعدة."""
+def is_encrypted_backup_file(path) -> bool:
+    """هل الملف المحدد نسخة احتياطية مشفّرة بـ AES-256-GCM (.csbak)؟"""
+    p = Path(path)
+    if not p.is_file() or p.stat().st_size == 0:
+        return False
+    from . import crypto_utils
+    try:
+        with open(p, "rb") as f:
+            head = f.read(len(crypto_utils.BACKUP_MAGIC))
+        return crypto_utils.is_encrypted_backup(head)
+    except OSError:
+        return False
+
+
+def export_encrypted_backup_archive(destination, password: str, include_files: bool = True,
+                                    prefix: str = "CorrespondenceBackup", record_export_state: bool = True) -> Path:
+    """إنشاء نسخة احتياطية كاملة مشفّرة بـ AES-256-GCM (.csbak)."""
+    from . import crypto_utils
+    require("backup")
+    pwd = (password or "").strip()
+    if len(pwd) < 8:
+        raise AppError("كلمة مرور تشفير النسخة الاحتياطية يجب ألا تقل عن 8 أحرف.")
+    dest = Path(destination)
+    stamp = clock.now()
+    if dest.is_dir():
+        dest = dest / f"{prefix}_{stamp:%Y-%m-%d_%H%M%S}.csbak"
+    elif dest.suffix.lower() != ".csbak":
+        dest = dest.with_suffix(".csbak")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = Path(tempfile.mkdtemp(prefix="corr_enc_bak_"))
+    tmp_dest = dest.with_name(dest.name + ".tmp")
+    try:
+        plain_zip = export_backup_archive(tmp, include_files=include_files, prefix=prefix, record_export_state=False)
+        enc_bytes = crypto_utils.encrypt_backup_bytes(plain_zip.read_bytes(), pwd)
+        tmp_dest.write_bytes(enc_bytes)
+        os.replace(tmp_dest, dest)
+    except BaseException:
+        tmp_dest.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if record_export_state:
+        _state_write(last_export=stamp, last_export_path=str(dest))
+    with Session() as s, s.begin():
+        _audit(s, "backup_export", "database", None, {"الملف": dest.name, "مشفّرة": True,
+                                                       "يشمل الملفات": bool(include_files)})
+    return dest
+
+
+def inspect_backup_archive(path, password: str = "") -> dict:
+    """يقرأ بيانات النسخة (تاريخ، عدد السجلات...) بدون استعادتها، ويدعم كلاً من ZIP و.csbak المشفّرة."""
     path = Path(path)
     if not path.is_file() or path.stat().st_size == 0:
         raise AppError("ملف النسخة الاحتياطية غير موجود أو فارغ.")
-    if not zipfile.is_zipfile(path):
-        raise AppError("الملف المحدد ليس ملف نسخة احتياطية (ZIP) صالحًا.")
+    tmp_dec: Path | None = None
     try:
-        with zipfile.ZipFile(path) as z:
-            if z.testzip() is not None:
-                raise AppError("ملف النسخة الاحتياطية تالف أو غير مكتمل.")
-            names = set(z.namelist())
-            if not names or "correspondence.db" not in names or "manifest.json" not in names:
-                raise AppError("ملف النسخة الاحتياطية غير مكتمل (لا يحتوي على قاعدة البيانات أو بيانات التعريف).")
-            if z.getinfo("correspondence.db").file_size == 0:
-                raise AppError("قاعدة البيانات داخل ملف النسخة الاحتياطية فارغة.")
-            try:
-                manifest = json.loads(z.read("manifest.json").decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
-                raise AppError("بيانات التعريف داخل النسخة الاحتياطية تالفة.") from None
-    except zipfile.BadZipFile:
-        raise AppError("ملف النسخة الاحتياطية تالف أو غير صالح.") from None
-    if not isinstance(manifest, dict) or manifest.get("app") != "CorrespondenceSystem":
-        raise AppError("الملف المحدد ليس نسخة احتياطية من هذا البرنامج.")
-    return manifest
+        target = path
+        if is_encrypted_backup_file(path):
+            from . import crypto_utils
+            plain = crypto_utils.decrypt_backup_bytes(path.read_bytes(), password)
+            tmp_dec = Path(tempfile.mkdtemp(prefix="corr_inspect_"))
+            target = tmp_dec / "decrypted.zip"
+            target.write_bytes(plain)
+        if not zipfile.is_zipfile(target):
+            raise AppError("الملف المحدد ليس ملف نسخة احتياطية (ZIP / CSBAK) صالحًا.")
+        try:
+            with zipfile.ZipFile(target) as z:
+                if z.testzip() is not None:
+                    raise AppError("ملف النسخة الاحتياطية تالف أو غير مكتمل.")
+                names = set(z.namelist())
+                if not names or "correspondence.db" not in names or "manifest.json" not in names:
+                    raise AppError("ملف النسخة الاحتياطية غير مكتمل (لا يحتوي على قاعدة البيانات أو بيانات التعريف).")
+                if z.getinfo("correspondence.db").file_size == 0:
+                    raise AppError("قاعدة البيانات داخل ملف النسخة الاحتياطية فارغة.")
+                try:
+                    manifest = json.loads(z.read("manifest.json").decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    raise AppError("بيانات التعريف داخل النسخة الاحتياطية تالفة.") from None
+        except zipfile.BadZipFile:
+            raise AppError("ملف النسخة الاحتياطية تالف أو غير صالح.") from None
+        if not isinstance(manifest, dict) or manifest.get("app") != "CorrespondenceSystem":
+            raise AppError("الملف المحدد ليس نسخة احتياطية من هذا البرنامج.")
+        return manifest
+    finally:
+        if tmp_dec is not None:
+            shutil.rmtree(tmp_dec, ignore_errors=True)
 
 
-def restore_from_archive(path) -> dict:
-    """استعادة نسخة zip. مسموحة للمدير، أو بدون تسجيل دخول لو البرنامج جديد (لا يوجد مستخدمون) كي تُستعاد البيانات بعد إعادة التنزيل.
+def restore_from_archive(path, password: str = "") -> dict:
+    """استعادة نسخة zip أو csbak مشفّرة. مسموحة للمدير، أو بدون تسجيل دخول لو البرنامج جديد (لا يوجد مستخدمون) كي تُستعاد البيانات بعد إعادة التنزيل.
     تُفحص النسخة وتُؤخذ نسخة أمان من الوضع الحالي، وتُرفض لو يوجد مستخدمون آخرون متصلون."""
     path = Path(path)
     fresh = not has_users()
     if not fresh:
         require("restore")
         _ensure_no_other_sessions()
-    manifest = inspect_backup_archive(path)
+    manifest = inspect_backup_archive(path, password=password)
     tmp = Path(tempfile.mkdtemp(prefix="corr_restore_"))
     try:
-        with zipfile.ZipFile(path) as z:
+        zip_path = path
+        if is_encrypted_backup_file(path):
+            from . import crypto_utils
+            zip_path = tmp / "_decrypted.zip"
+            zip_path.write_bytes(crypto_utils.decrypt_backup_bytes(path.read_bytes(), password))
+        with zipfile.ZipFile(zip_path) as z:
             if z.testzip() is not None:
                 raise AppError("ملف النسخة الاحتياطية تالف.")
             root = tmp.resolve()

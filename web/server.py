@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import threading
 import time
+import urllib.parse
 from contextlib import asynccontextmanager
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime, time as dtime
@@ -364,6 +365,36 @@ def _is_allowed_host(host_only: str) -> bool:
     return bool(_LAN_HOST_RE.match(host_only))
 
 
+_MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _is_same_origin_request(request: Request) -> bool:
+    """حماية CSRF: تتحقق من تطابق Origin/Referer مع Host في طلبات التعديل المعتمدة على الكوكي."""
+    if request.method.upper() not in _MUTATING_METHODS or not request.url.path.startswith("/api/"):
+        return True
+    # الترويسات المخصّصة (X-Session-Token) لا يمكن تزويرها عبر نموذج متصفح عابر للنطاقات بدون CORS
+    if (request.headers.get("x-session-token") or "").strip():
+        return True
+    allowed_hosts = {
+        h.strip().lower()
+        for h in (request.headers.get("host") or "", request.headers.get("x-forwarded-host") or "")
+        if h and h.strip()
+    }
+    origin = (request.headers.get("origin") or "").strip()
+    if origin:
+        if origin.lower() == "null":
+            return False
+        parsed = urllib.parse.urlsplit(origin)
+        netloc = (parsed.netloc or "").strip().lower()
+        return bool(netloc and netloc in allowed_hosts)
+    referer = (request.headers.get("referer") or "").strip()
+    if referer:
+        parsed = urllib.parse.urlsplit(referer)
+        netloc = (parsed.netloc or "").strip().lower()
+        return bool(netloc and netloc in allowed_hosts)
+    return True
+
+
 @app.middleware("http")
 async def _local_security_and_session_middleware(request: Request, call_next):
     # 1) منع أي طلب من Host غير مصرّح به (محلي فقط افتراضياً، أو الشبكة الداخلية عند تفعيل --lan)
@@ -376,6 +407,10 @@ async def _local_security_and_session_middleware(request: Request, call_next):
             else "الوصول مسموح محلياً فقط عبر 127.0.0.1."
         )
         return JSONResponse({"detail": msg}, status_code=403)
+
+    # 1.5) حماية CSRF: رفض طلبات التعديل القادمة من Origin أو Referer خارجي
+    if not _is_same_origin_request(request):
+        return JSONResponse({"detail": "طلب مرفوض لأسباب أمنية (Origin غير مطابق — حماية CSRF)."}, status_code=403)
 
     # 2) ربط جلسة المستخدم الحالي ووضع view_as بهذا الطلب فقط
     tok, sess = _session_data(request)

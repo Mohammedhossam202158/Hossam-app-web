@@ -119,8 +119,46 @@ app.use(cookieParser());
 
 const uploadMem = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
 
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function isSameOriginRequest(req: Request): boolean {
+  if (!MUTATING_METHODS.has(req.method.toUpperCase()) || !req.path.startsWith('/api/')) {
+    return true;
+  }
+  const headerTok = typeof req.headers['x-session-token'] === 'string' ? req.headers['x-session-token'].trim() : '';
+  if (headerTok) return true;
+  const allowedHosts = new Set<string>();
+  const h1 = typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '';
+  const h2 = typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'].split(',')[0].trim().toLowerCase() : '';
+  if (h1) allowedHosts.add(h1);
+  if (h2) allowedHosts.add(h2);
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (origin) {
+    if (origin.toLowerCase() === 'null') return false;
+    try {
+      const u = new URL(origin);
+      return Boolean(u.host && allowedHosts.has(u.host.toLowerCase()));
+    } catch {
+      return false;
+    }
+  }
+  const referer = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
+  if (referer) {
+    try {
+      const u = new URL(referer);
+      return Boolean(u.host && allowedHosts.has(u.host.toLowerCase()));
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Session middleware (supports both HttpOnly cookie and X-Session-Token header for cross-origin iframes)
 app.use((req: Request, res: Response, next: NextFunction) => {
+  if (!isSameOriginRequest(req)) {
+    return res.status(403).json({ detail: 'طلب مرفوض لأسباب أمنية (Origin غير مطابق — حماية CSRF).' });
+  }
   const headerTok = typeof req.headers['x-session-token'] === 'string' ? req.headers['x-session-token'].trim() : '';
   const cookieTok = typeof req.cookies?.[COOKIE_NAME] === 'string' ? req.cookies[COOKIE_NAME] : '';
   const queryTok = typeof req.query.token === 'string' ? req.query.token.trim() : '';

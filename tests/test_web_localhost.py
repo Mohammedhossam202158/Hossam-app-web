@@ -579,6 +579,70 @@ class TestLocalhostWeb(unittest.TestCase):
         self.assertTrue(wk.json()["ok"])
         self.assertTrue(wk.json()["filename"])
 
+    def test_12_csrf_origin_guard_and_desktop_security_parity(self):
+        # 1) حماية CSRF: رفض Origin خارجي أو null بدون X-Session-Token
+        bad_origin = self.client.post(
+            "/api/lookups/entity",
+            json={"name": "جهة CSRF"},
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(bad_origin.status_code, 403, bad_origin.text)
+
+        null_origin = self.client.post(
+            "/api/lookups/entity",
+            json={"name": "جهة Null"},
+            headers={"Origin": "null"},
+        )
+        self.assertEqual(null_origin.status_code, 403, null_origin.text)
+
+        # نفس الأصل (Origin يطابق Host) يُقبل
+        same_origin = self.client.post(
+            "/api/lookups/entity",
+            json={"name": "جهة نفس الأصل"},
+            headers={"Origin": "http://127.0.0.1:8000"},
+        )
+        self.assertEqual(same_origin.status_code, 200, same_origin.text)
+
+        # 2) قفل تسجيل الدخول في طبقة الخدمات لنسخة الديسكتوب (5 محاولات)
+        from app import crew_report, follow_report, security as app_sec, services as app_sv
+        app_sv.reset_login_lockout("admin")
+        for _ in range(5):
+            ok, _msg = app_sv.authenticate("admin", "WrongPass99", enforce_lockout=True)
+            self.assertFalse(ok)
+        ok_locked, msg_locked = app_sv.authenticate("admin", "password123", enforce_lockout=True)
+        self.assertFalse(ok_locked)
+        self.assertIn("قفل", msg_locked)
+        app_sv.reset_login_lockout("admin")
+        ok_after, _ = app_sv.authenticate("admin", "password123", enforce_lockout=True)
+        self.assertTrue(ok_after)
+
+        # 3) تصدير وفحص واستعادة نسخة احتياطية مشفّرة (.csbak) لنسخة الديسكتوب
+        with tempfile.TemporaryDirectory(prefix="corr_csbak_") as td:
+            csbak_path = Path(td) / "desktop_test.csbak"
+            out = app_sv.export_encrypted_backup_archive(csbak_path, "StrongBak123!", include_files=False)
+            self.assertTrue(out.is_file())
+            self.assertTrue(app_sv.is_encrypted_backup_file(out))
+            with self.assertRaises(app_sec.AppError):
+                app_sv.inspect_backup_archive(out, password="")
+            with self.assertRaises(app_sec.AppError):
+                app_sv.inspect_backup_archive(out, password="WrongPassword1!")
+            manifest = app_sv.inspect_backup_archive(out, password="StrongBak123!")
+            self.assertEqual(manifest.get("app"), "CorrespondenceSystem")
+
+        # 4) ختم ردع التسريب (DLP) في تقارير الديسكتوب (المتابعة والطاقم)
+        from datetime import datetime
+        f_html = follow_report.build_html(
+            {k: [] for k in follow_report.TYPES},
+            {"title": "تقرير", "generated_at": datetime(2026, 12, 24, 10, 0), "by": "المدير",
+             "filters": "الكل", "types": set(follow_report.TYPES)},
+        )
+        self.assertIn("سري — للاستخدام الداخلي فقط", f_html)
+        c_html = crew_report.build_html(
+            {"title": "تقرير طاقم", "meta": {"generated_at": datetime(2026, 12, 24, 10, 0), "by": "المدير", "filters": ""},
+             "sections": [{"heading": "قسم", "columns": ["م"], "rows": [["1"]]}]},
+        )
+        self.assertIn("سري — للاستخدام الداخلي فقط", c_html)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -235,7 +235,7 @@ class LoginDialog(BackgroundDialog):
 
     @safe
     def try_login(self) -> None:
-        ok, message = sv.authenticate(self.username.text(), self.password.text())
+        ok, message = sv.authenticate(self.username.text(), self.password.text(), enforce_lockout=True)
         if ok:
             self.accept()
             return
@@ -272,12 +272,19 @@ class FirstRunDialog(BackgroundDialog):
 
     @safe
     def restore_backup(self) -> None:
-        """بعد إعادة تنزيل البرنامج: استعادة كل البيانات (والمستخدمين) من ملف نسخة احتياطية قديم، ثم الدخول بحسابك القديم."""
-        path, _ = QFileDialog.getOpenFileName(self, "اختر ملف النسخة الاحتياطية", "", "نسخة احتياطية (*.zip)")
+        """بعد إعادة تنزيل البرنامج: استعادة كل البيانات (والمستخدمين) من ملف نسخة احتياطية قديم (ZIP أو CSBAK مشفّرة)، ثم الدخول بحسابك القديم."""
+        path, _ = QFileDialog.getOpenFileName(self, "اختر ملف النسخة الاحتياطية", "", "نسخة احتياطية (*.zip *.csbak)")
         if not path:
             return
+        pwd = ""
+        if sv.is_encrypted_backup_file(path):
+            pwd, ok = QInputDialog.getText(self, "نسخة احتياطية مشفّرة",
+                                           "أدخل كلمة مرور فك تشفير النسخة الاحتياطية (.csbak):",
+                                           QLineEdit.EchoMode.Password)
+            if not ok:
+                return
         try:
-            m = sv.inspect_backup_archive(path)
+            m = sv.inspect_backup_archive(path, password=pwd)
         except security.AppError as e:
             self.err.setText(str(e))
             return
@@ -286,7 +293,7 @@ class FirstRunDialog(BackgroundDialog):
                          f"({rec.get('correspondence', 0)} مكاتبة، {rec.get('signals', 0)} إشارة، {rec.get('users', 0)} مستخدم).\n"
                          "ستُستعاد كل البيانات والمرفقات (الروابط) والمستخدمون. هل تريد المتابعة؟"):
             return
-        sv.restore_from_archive(path)
+        sv.restore_from_archive(path, password=pwd)
         info(self, "تمت استعادة النسخة بنجاح. سجّل الدخول بحسابك القديم.")
         self.done(2)
 
@@ -675,6 +682,8 @@ class AuditPage(QWidget):
         self.range = DateRangeFilter("الفترة")
         self.range.changed.connect(self.refresh)
         self.count = QLabel(); self.count.setObjectName("fieldLabel")
+        self.btn_verify = make_button("🛡  التحقق من السلامة", self.verify_chain, "gray")
+        self.btn_verify.setToolTip("فحص سلسلة التوقيع الرقمي (HMAC) للتأكد من عدم تعديل سجل الأحداث")
         self.btn_export = make_button("تصدير إلى Excel", self.export, "gray")
         self.btn_export.setEnabled(security.can("export"))
         self.table = QTableWidget(0, len(self.COLS))
@@ -693,7 +702,7 @@ class AuditPage(QWidget):
         titles = QVBoxLayout(); titles.setSpacing(0)
         sub = QLabel("كل العمليات المهمة: من، متى، ماذا (بالقيم قبل وبعد). لا تُسجَّل كلمات المرور."); sub.setObjectName("pageSub")
         titles.addWidget(page_title("سجل الأحداث")); titles.addWidget(sub)
-        top.addLayout(titles); top.addStretch(); top.addWidget(self.count); top.addWidget(self.btn_export)
+        top.addLayout(titles); top.addStretch(); top.addWidget(self.count); top.addWidget(self.btn_verify); top.addWidget(self.btn_export)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 12, 18, 12)
         layout.setSpacing(10)
@@ -734,6 +743,29 @@ class AuditPage(QWidget):
                     if j == 2 and r.action == "login_failed":
                         color_item(item, "#c62828")
                     self.table.setItem(i, j, item)
+
+    @safe
+    def verify_chain(self) -> None:
+        """التحقق من سلامة سلسلة توقيع سجل التدقيق (HMAC)."""
+        security.require("view_audit")
+        from . import crypto_utils
+        res = crypto_utils.verify_audit_chain()
+        verified = res.get("verified", 0)
+        legacy = res.get("unsigned_legacy", 0)
+        tampered = res.get("tampered_ids") or []
+        if res.get("ok"):
+            msg = f"✔ سجل التدقيق سليم ولم يتعرض لأي تعديل.\nالسجلات الموثّقة بالسلسلة: {verified}"
+            if legacy:
+                msg += f"\nسجلات قديمة قبل تفعيل السلسلة: {legacy}"
+            info(self, msg)
+        else:
+            QMessageBox.warning(
+                self,
+                "تحذير أمني — سجل التدقيق",
+                f"⚠ تم رصد تعديل أو كسر في سلسلة سلامة سجل التدقيق!\n"
+                f"السجلات السليمة: {verified}\n"
+                f"أرقام السجلات المتأثرة: {', '.join(str(x) for x in tampered[:20])}",
+            )
 
     @safe
     def export(self) -> None:

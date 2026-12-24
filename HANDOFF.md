@@ -2,7 +2,7 @@
 
 > **آخر تحديث:** 2026-12-24  
 > **الفرع النشط:** `main` (`https://github.com/Mohammedhossam202158/Hossam-app-web`)  
-> **آخر Commit قبل هذا التحديث:** `5e59df8`
+> **آخر Commit قبل هذا التحديث:** `a9f544b`
 
 ---
 
@@ -17,7 +17,7 @@
 
 ## 2. ما تم إنجازه بالكامل (مرفوع على `main`)
 1. **دمج المستودعين ومشغلات التشغيل المحلية ووضع LAN** (`0e09810`, `5e2d686`).
-2. **تطابق وظيفي كامل (Phases 1–4 + 93/93 مسار API متطابق بين `web/server.py` و `server.ts`)**:
+2. **تطابق وظيفي كامل (Phases 1–4 + 94/94 مسار API متطابق بين `web/server.py` و `server.ts`)**:
    - المكاتبات والإشارات (CRUD، جهات متعددة `directed_entity_ids` / `recipient_entity_ids`، القسم، `+` إضافة سريعة لجهة/قسم، المرفقات، الربط المتبادل، الربط بالزيارات والطلعات، سجل التعديلات، الرد الصادر، العروض ومهام الرد، شريط `SeenBar`، التحديد الجماعي "شاهدها القائد"، شرائح الفلاتر النشطة، تخصيص الأعمدة لكل مستخدم `⚙️ الأعمدة`).
    - لوحة المعلومات: مطابقة 100% للديسكتوب بـ **7 تبويبات** (`العرض العام | المكاتبات | الإشارات | الزيارات | طلعات الإبحار | الأفرع | الجهات`)، 4 بطاقات ملونة عريضة، 5 بطاقات «يحتاج انتباهك الآن»، `SeenBar`، فلاتر، وتصدير Excel (`GET /api/dashboard/export-excel`).
    - مركز المتابعة (`PendingPage`): 9 تبويبات بالأعداد (`الكل | الردود | ردود متأخرة | العرض | لم يُسند | التوزيعات | الزيارات | الطلعات | المكتملة`) + فلاتر + تقرير المتابعة PDF/Word.
@@ -36,25 +36,29 @@
    - علامة مائية لردع التسريب (DLP Watermark) في تقارير الطباعة HTML/PDF.
    - سلسلة توقيع HMAC لسجل العمليات (`audit_chain` + `GET /api/audit/verify`).
    - ترويسات أمان صارمة (`CSP`, `Referrer-Policy`, `Permissions-Policy`, `HSTS`).
-4. **إصلاح الإغلاق المفاجئ (Access Violation / SIGSEGV أثناء GC) في نسخة سطح المكتب (`PySide6 6.12.1`)**:
-   - **السبب الجذري (`app/ui_scope.py`):** `_AccountProxy` كان يُمرّر `_AccountModel` كأب `QObject` (`super().__init__(model)`) مع جعله `sourceModel`، بينما `_AccountModel` نفسه بلا أب Qt (`parent=None`) في `AccountPickerDialog` — مما كان يُدخل الاثنين في دورة مرجعية بجامع القمامة (GC) ويسبب `Access Violation / SIGSEGV` بمجرد تشغيل الـ GC بعد استخدام «عرض حساب شخص».
-   - **الإصلاح:** فصل علاقة الأبوة في `_AccountProxy` (`super().__init__(parent)`)، ربط `model_` و`proxy` بنافذة `AccountPickerDialog`، وفصل النموذج والوسيط قبل `deleteLater()`.
-   - **إصلاحات استقرار مرافقة:** تصحيح `database.LOGS_DIR` → `database.LOG_DIR` في `main.py` لتفعيل تسجيل `logs/crash.log` عبر `faulthandler`، وربط إشارة `_backup_done` بـ `Qt.ConnectionType.QueuedConnection` في `app/ui.py`.
-   - **اختبار انحدار جديد:** `tests/test_desktop_gc_stability.py`.
+4. **إصلاح الإغلاق المفاجئ (Access Violation / SIGSEGV أثناء GC) في نسخة سطح المكتب (`a9f544b`)**:
+   - فصل علاقة الأبوة الخاطئة بين `_AccountProxy` و`_AccountModel` في `app/ui_scope.py`، وتصحيح `database.LOG_DIR` في `main.py`، وربط `_backup_done` بـ `QueuedConnection` في `app/ui.py`.
+5. **توحيد الأمان الحكومي في نسخة سطح المكتب + حماية CSRF على خادمي الويب**:
+   - **قفل تسجيل الدخول بالديسكتوب:** `services.authenticate(..., enforce_lockout=True)` (5 محاولات فاشلة ← قفل 15 دقيقة) مفعّل في `LoginDialog`.
+   - **انتهاء الجلسة بالخمول بالديسكتوب:** `_IdleActivityFilter` + `_check_idle_timeout()` في `MainWindow` (30 دقيقة افتراضياً، قابل للضبط عبر `CORRESPONDENCE_SESSION_IDLE_MINUTES`) يعيد المستخدم تلقائياً لشاشة الدخول.
+   - **النسخ الاحتياطي والاستعادة المشفّرة (`.csbak`) بالديسكتوب:** زر «🔒 حفظ نسخة مشفّرة (.csbak)...» ودعم استعادة `.csbak` في `BackupPage` و`FirstRunDialog`.
+   - **التحقق من سلامة سجل التدقيق بالديسكتوب:** زر «🛡 التحقق من السلامة» في `AuditPage` لفحص سلسلة `audit_chain`.
+   - **ختم ردع التسريب (DLP) في تقارير الديسكتوب:** مضاف لتقارير المتابعة والطاقم (`app/follow_report.py`, `app/crew_report.py` — معاينة/PDF/Word).
+   - **حماية CSRF (`Origin`/`Referer`) على الويب:** مضافة بنفس السلوك في `web/server.py` و`server.ts` لرفض طلبات التعديل العابرة للنطاقات (`HTTP 403`).
 
 ---
 
 ## 3. حالة الاختبارات الحالية
 - `node --check web/static/app.js` ✅
 - `npm run lint` (`tsc --noEmit`) ✅
-- تطابق مسارات API بين `web/server.py` و `server.ts`: **93 / 93** ✅
-- اختبارات Python (`unittest` شاملة `test_desktop_gc_stability`): **35 / 35 ناجحة** ✅
+- تطابق مسارات API بين `web/server.py` و `server.ts`: **94 / 94** ✅
+- اختبارات Python (`unittest` شاملة `test_desktop_gc_stability` و`test_12_csrf_origin_guard_and_desktop_security_parity`): **37 / 37 ناجحة** ✅
 
 ---
 
 ## 4. الخطوة التالية (المرحلة القادمة)
-- التحقق من استقرار نسخة الديسكتوب على جهاز المستخدم بعد سحب الإصلاح الأخير (`git pull`).
-- استكمال مراجعة نسخة الويب والبدء في **مرحلة التحسينات والتعديلات الجديدة** التي سيطلبها المستخدم.
+- تحديث كلمات المرور في الاختبارات القديمة (`tests/ui_smoke_check.py`, `tests/test_final3_view_scope.py`) لتطابق سياسة الـ 8 أحرف الجديدة.
+- مراجعة المستخدم الفعلية لنسخة الويب على الجهاز/الشبكة (`run_web.bat` / `update_and_run_lan_https_server.bat`) والبدء في مرحلة التحسينات والميزات الجديدة.
 
 ---
 

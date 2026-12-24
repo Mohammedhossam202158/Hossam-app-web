@@ -5,6 +5,7 @@ import functools
 import html
 import inspect
 import logging
+import os
 import sys
 import threading
 import time
@@ -3662,6 +3663,7 @@ class BackupPage(QWidget):
         explain.setWordWrap(True)
         row = FlowLayout(None, 0, 8, 6)                       # الأزرار تلتف على الشاشات الضيقة
         row.addWidget(make_button("💾  حفظ نسخة احتياطية في مكان آخر...", self.export_backup, "success"))
+        row.addWidget(make_button("🔒  حفظ نسخة مشفّرة (.csbak)...", self.export_encrypted_backup, "success"))
         btn_restore = make_button("⟲  استعادة من ملف نسخة احتياطية...", self.restore_archive, "danger")
         btn_restore.setEnabled(security.can("restore"))
         btn_restore.setToolTip("الاستعادة تستبدل كل البيانات الحالية، لذلك هي للمدير فقط")
@@ -3784,6 +3786,34 @@ class BackupPage(QWidget):
         self.saved.emit()
 
     @safe
+    def export_encrypted_backup(self) -> None:
+        security.require("backup")
+        pwd, ok = QInputDialog.getText(self, "تشفير النسخة الاحتياطية (AES-256-GCM)",
+                                       "أدخل كلمة مرور التشفير (8 أحرف على الأقل — احتفظ بها، لا يمكن الاستعادة بدونها):",
+                                       QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        if len((pwd or "").strip()) < 8:
+            raise AppError("كلمة مرور تشفير النسخة الاحتياطية يجب ألا تقل عن 8 أحرف.")
+        pwd2, ok2 = QInputDialog.getText(self, "تأكيد كلمة مرور التشفير", "أعد إدخال كلمة مرور التشفير للتأكيد:",
+                                         QLineEdit.EchoMode.Password)
+        if not ok2:
+            return
+        if pwd != pwd2:
+            raise AppError("كلمتا المرور غير متطابقتين.")
+        default = str(Path.home() / f"CorrespondenceBackup_{clock.now():%Y-%m-%d}.csbak")
+        path, _ = QFileDialog.getSaveFileName(self, "اختر مكان حفظ النسخة الاحتياطية المشفّرة", default,
+                                              "نسخة احتياطية مشفّرة (*.csbak)")
+        if not path:
+            return
+        with busy_cursor():
+            out = sv.export_encrypted_backup_archive(path, pwd, self.include_files.isChecked())
+        size = out.stat().st_size / (1024 * 1024)
+        info(self, f"تم حفظ النسخة الاحتياطية المشفّرة بنجاح ({size:.1f} م.ب)\n{out}")
+        self.refresh()
+        self.saved.emit()
+
+    @safe
     def change_weekly_dir(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "اختر مجلد النسخ الأسبوعية (خارج مجلد البرنامج)", str(sv.auto_backup_dir().parent))
         if folder:
@@ -3800,18 +3830,26 @@ class BackupPage(QWidget):
     @safe
     def restore_archive(self) -> None:
         security.require("restore")
-        start_dir = str(BACKUP_DIR) if BACKUP_DIR.exists() and any(BACKUP_DIR.glob("*.zip")) else str(Path.home())
-        path, _ = QFileDialog.getOpenFileName(self, "اختر ملف النسخة الاحتياطية", start_dir, "نسخة احتياطية (*.zip)")
+        start_dir = str(BACKUP_DIR) if BACKUP_DIR.exists() and (any(BACKUP_DIR.glob("*.zip")) or any(BACKUP_DIR.glob("*.csbak"))) else str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(self, "اختر ملف النسخة الاحتياطية", start_dir,
+                                              "نسخة احتياطية (*.zip *.csbak)")
         if not path:
             return
-        m = sv.inspect_backup_archive(path)
+        pwd = ""
+        if sv.is_encrypted_backup_file(path):
+            pwd, ok = QInputDialog.getText(self, "نسخة احتياطية مشفّرة",
+                                           "أدخل كلمة مرور فك تشفير النسخة الاحتياطية (.csbak):",
+                                           QLineEdit.EchoMode.Password)
+            if not ok:
+                return
+        m = sv.inspect_backup_archive(path, password=pwd)
         rec = m.get("records", {})
         if not ask(self, f"نسخة بتاريخ {m.get('created_at', '؟')} من الجهاز {m.get('computer', '؟')}\n"
                          f"({rec.get('correspondence', 0)} مكاتبة، {rec.get('signals', 0)} إشارة، {rec.get('users', 0)} مستخدم)\n\n"
                          "سيتم استبدال البيانات الحالية بها (وتُحفظ نسخة أمان من الوضع الحالي تلقائيًا).\nهل تريد المتابعة؟"):
             return
         with busy_cursor():
-            sv.restore_from_archive(path)
+            sv.restore_from_archive(path, password=pwd)
         info(self, "تمت استعادة النسخة الاحتياطية بنجاح")
         self.restored.emit()
 
@@ -3837,6 +3875,24 @@ class BackupPage(QWidget):
             sv.restore_backup(Path(folder))
         info(self, "تمت استعادة النسخة الاحتياطية بنجاح")
         self.restored.emit()
+
+
+class _IdleActivityFilter(QObject):
+    """يرصد نشاط المستخدم (ماوس/لوحة مفاتيح) لتصفير عدّاد الخمول دون أي عبء على الأداء."""
+    _EVENTS = (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress, QEvent.Type.Wheel, QEvent.Type.MouseMove)
+
+    def __init__(self, parent: QObject, on_activity):
+        super().__init__(parent)
+        self._on_activity = on_activity
+        self._last_ping = 0.0
+
+    def eventFilter(self, _obj, event) -> bool:      # noqa: N802
+        if event.type() in self._EVENTS:
+            now = time.monotonic()
+            if now - self._last_ping >= 1.0:
+                self._last_ping = now
+                self._on_activity()
+        return False
 
 
 # ---------------------------------------------------------------- النافذة الرئيسية
@@ -4041,6 +4097,14 @@ class MainWindow(QMainWindow):
             sv.session_start()
         except Exception:
             log.exception("تعذّر تسجيل الجلسة")
+        self._last_activity = time.monotonic()
+        self._idle_timed_out = False
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            self._idle_filter = _IdleActivityFilter(self, self._mark_activity)
+            app_inst.installEventFilter(self._idle_filter)
+        else:
+            self._idle_filter = None
         self.ping_timer = QTimer(self); self.ping_timer.setInterval(30_000)
         self.ping_timer.timeout.connect(self._ping)
         self.ping_timer.start()
@@ -4055,6 +4119,35 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(800, self, lambda: info(self, "ملاحظة: مجلد البيانات على مسار شبكة، فتم تفعيل «الوضع الآمن للمشاركة» "
                                                             "(قفل بالدور بين الأجهزة) ليعمل أكثر من جهاز بأمان، لكنه أبطأ قليلًا.\n"
                                                             "الأسرع والأفضل تشغيل البرنامج على السيرفر نفسه عبر Remote Desktop."))
+
+    @staticmethod
+    def _idle_timeout_seconds() -> int:
+        try:
+            return max(60, int(os.environ.get("CORRESPONDENCE_SESSION_IDLE_MINUTES", "30")) * 60)
+        except ValueError:
+            return 1800
+
+    def _mark_activity(self) -> None:
+        self._last_activity = time.monotonic()
+
+    def _check_idle_timeout(self) -> bool:
+        """قفل الجلسة تلقائيًا والعودة لشاشة الدخول بعد انتهاء مهلة الخمول (افتراضيًا 30 دقيقة)."""
+        if self._idle_timed_out:
+            return True
+        if time.monotonic() - self._last_activity <= self._idle_timeout_seconds():
+            return False
+        self._idle_timed_out = True
+        for timer in (getattr(self, "ping_timer", None), getattr(self, "refresh_timer", None)):
+            if timer is not None:
+                timer.stop()
+        self._end_session()
+        sv.logout()
+        try:
+            info(self, "انتهت الجلسة تلقائيًا بسبب عدم النشاط.\nيُرجى تسجيل الدخول من جديد.")
+        except Exception:
+            pass
+        QApplication.exit(RESTART_CODE)
+        return True
 
     def _run_startup_backups(self) -> None:
         """تشغيل النسخ التلقائي اليومي والأسبوعي في خيط خلفي حتى لا يتجمد تشغيل البرنامج."""
@@ -4071,6 +4164,8 @@ class MainWindow(QMainWindow):
         threading.Thread(target=_worker, name="startup-backup", daemon=True).start()
 
     def _ping(self) -> None:
+        if self._check_idle_timeout():
+            return
         try:
             sv.session_ping()
         except Exception:
@@ -4180,6 +4275,14 @@ class MainWindow(QMainWindow):
             log.exception("فشل التحديث التلقائي")
 
     def _end_session(self) -> None:
+        flt = getattr(self, "_idle_filter", None)
+        app_inst = QApplication.instance()
+        if flt is not None and app_inst is not None:
+            try:
+                app_inst.removeEventFilter(flt)
+            except RuntimeError:
+                pass
+            self._idle_filter = None
         try:
             sv.session_end()
         except Exception:

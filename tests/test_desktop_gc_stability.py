@@ -72,6 +72,17 @@ print("GC_STABILITY_OK")
         src = (ROOT / "app" / "ui.py").read_text(encoding="utf-8")
         self.assertIn("self._backup_done.connect(self._update_backup_note, Qt.ConnectionType.QueuedConnection)", src)
 
+    def test_desktop_and_express_security_wiring(self):
+        """التحقق من تفعيل الخمول والنسخ المشفر والتحقق من سجل التدقيق بالديسكتوب، وحماية CSRF في server.ts."""
+        ui_src = (ROOT / "app" / "ui.py").read_text(encoding="utf-8")
+        admin_src = (ROOT / "app" / "ui_admin.py").read_text(encoding="utf-8")
+        ts_src = (ROOT / "server.ts").read_text(encoding="utf-8")
+        self.assertIn("class _IdleActivityFilter", ui_src)
+        self.assertIn("def export_encrypted_backup", ui_src)
+        self.assertIn("enforce_lockout=True", admin_src)
+        self.assertIn("def verify_chain", admin_src)
+        self.assertIn("function isSameOriginRequest", ts_src)
+
 
 if __name__ == "__main__":
     unittest.main()
