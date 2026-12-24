@@ -296,6 +296,84 @@ class TestLocalhostWeb(unittest.TestCase):
         rep = self.client.get("/api/followup/report-html?types=correspondence,signal")
         self.assertEqual(rep.status_code, 200)
 
+    def test_08_phase3_visits_voyages_crew_stats(self) -> None:
+        # 1) تجهيز بيانات الزيارة والطلعة
+        comp = self.client.post("/api/lookups/company", json={"name": "شركة بحرية"}).json()
+        vt = self.client.post("/api/lookups/visit_type", json={"name": "صيانة دورية"}).json()
+        vcat = self.client.post("/api/lookups/voyage_category", json={"name": "تدريب بحري"}).json()
+        crew = self.client.post("/api/lookups/voyage_crew", json={"name": "ملازم بحري سامي"}).json()
+
+        up = self.client.post("/api/attachments/upload?kind=correspondence", files={"file": ("rep3.pdf", b"%PDF-1.4\nr3", "application/pdf")}).json()
+        rec = self.client.post("/api/records/correspondence", json={
+            "type": "صادر",
+            "number": "P3-REP-1",
+            "title": "تقرير نجاح تجريبي",
+            "correspondence_date": "2026-12-20",
+            "status": "مغلق",
+            "new_links": [{"name": up["name"], "link": up["link"], "description": ""}],
+            "removed_ids": [],
+        }).json()
+        rec_id = rec["id"]
+
+        # 2) الزيارات: إنشاء + تعديل + ربط تقرير نجاح + ربط مكاتبة + فلترة
+        v_add = self.client.post("/api/visits", json={
+            "company_id": comp["id"],
+            "visit_type_id": vt["id"],
+            "subject": "زيارة صيانة دورية",
+            "is_general": True,
+            "start_date": "2026-12-10",
+            "end_date": "2026-12-12",
+            "notes": "زيارة اختبارية",
+        })
+        self.assertEqual(v_add.status_code, 200, v_add.text)
+        vid = v_add.json()["id"]
+
+        self.assertEqual(self.client.put(f"/api/visits/{vid}", json={
+            "company_id": comp["id"],
+            "visit_type_id": vt["id"],
+            "subject": "زيارة صيانة معدلة",
+            "is_general": True,
+            "start_date": "2026-12-10",
+            "end_date": "2026-12-12",
+            "notes": "زيارة معدلة",
+        }).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/visits/{vid}/links", json={"kind": "correspondence", "record_id": rec_id, "role": "success_report"}).status_code, 200)
+        self.assertEqual(self.client.get(f"/api/visits?company_id={comp['id']}&report=has").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/visits/{vid}/links?kind=correspondence&record_id={rec_id}&role=success_report").status_code, 200)
+
+        # 3) الطلعات: إنشاء + بيانات الإبحار + المشاركون + كشف الطاقم + تقرير النجاح + الربط + الإحصاءات + Excel
+        voy_add = self.client.post("/api/voyages", json={
+            "name": "طلعة اختبارية 1",
+            "topic": "مناورة تدريبية",
+            "category_id": vcat["id"],
+            "start_at": "2026-12-15 08:00:00",
+            "end_at": "2026-12-15 16:00:00",
+        })
+        self.assertEqual(voy_add.status_code, 200, voy_add.text)
+        voy_id = voy_add.json()["id"]
+
+        self.assertEqual(self.client.put(f"/api/voyages/{voy_id}/sea-data", json={"sea_hours": 8.0, "nautical_miles": 45.5}).status_code, 200)
+        self.assertEqual(self.client.put(f"/api/voyages/{voy_id}/members", json={"person_ids": [crew["id"]]}).status_code, 200)
+        self.assertEqual(self.client.put(f"/api/voyages/{voy_id}/crew-list", json={"link": up["link"]}).status_code, 200)
+        self.assertEqual(self.client.put(f"/api/voyages/{voy_id}/report", json={"record_id": rec_id}).status_code, 200)
+        self.assertEqual(self.client.post(f"/api/voyages/{voy_id}/links", json={"kind": "correspondence", "record_id": rec_id}).status_code, 200)
+
+        det = self.client.get(f"/api/voyages/{voy_id}")
+        self.assertEqual(det.status_code, 200, det.text)
+        self.assertEqual(len(det.json()["members"]), 1)
+
+        st = self.client.get("/api/voyages/stats?period=all&sort_by=hours")
+        self.assertEqual(st.status_code, 200, st.text)
+        self.assertIn("ship", st.json())
+        self.assertIn("persons", st.json())
+
+        exp = self.client.get("/api/voyages/stats/export-excel?period=all")
+        self.assertEqual(exp.status_code, 200)
+        self.assertGreater(len(exp.content), 100)
+
+        self.assertEqual(self.client.get(f"/api/crew-report/html?kind=voyage&voyage_id={voy_id}").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/voyages/{voy_id}/links?kind=correspondence&record_id={rec_id}").status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

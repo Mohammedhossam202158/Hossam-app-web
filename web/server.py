@@ -1027,8 +1027,23 @@ def api_export_distribution_excel(status: str = "all"):
 
 # ---------------------------------------------------------------- Visits
 @app.get("/api/visits")
-def api_list_visits(text: str = ""):
+def api_list_visits(
+    text: str = "",
+    company_id: int | None = None,
+    visit_type_id: int | None = None,
+    report: str = "",
+    date_from: str | None = None,
+    date_to: str | None = None,
+):
     rows = visits.list_visits(text=text, scoped=True)
+    rows = visits.filter_visits(
+        rows,
+        company_id=company_id,
+        visit_type_id=visit_type_id,
+        report=report or "",
+        date_from=_parse_date(date_from),
+        date_to=_parse_date(date_to),
+    )
     return _clean({"rows": rows})
 
 
@@ -1042,6 +1057,8 @@ def api_create_visit(payload: dict[str, Any]):
     data = {
         "company_id": payload.get("company_id"),
         "visit_type_id": payload.get("visit_type_id"),
+        "subject": str(payload.get("subject") or "").strip(),
+        "is_general": bool(payload.get("is_general", False)),
         "start_date": _parse_date(payload.get("start_date")),
         "end_date": _parse_date(payload.get("end_date")),
         "responsible_person_id": payload.get("responsible_person_id") or None,
@@ -1058,6 +1075,8 @@ def api_update_visit(vid: int, payload: dict[str, Any]):
     data = {
         "company_id": payload.get("company_id"),
         "visit_type_id": payload.get("visit_type_id"),
+        "subject": str(payload.get("subject") or "").strip(),
+        "is_general": bool(payload.get("is_general", False)),
         "start_date": _parse_date(payload.get("start_date")),
         "end_date": _parse_date(payload.get("end_date")),
         "responsible_person_id": payload.get("responsible_person_id") or None,
@@ -1075,23 +1094,86 @@ def api_delete_visit(vid: int):
     return {"ok": True}
 
 
+@app.post("/api/visits/{vid}/links")
+def api_visit_link_record(vid: int, payload: dict[str, Any]):
+    kind = str(payload.get("kind") or "correspondence")
+    record_id = int(payload["record_id"])
+    role = str(payload.get("role") or "related")
+    lid = visits.link_record(vid, kind, record_id, role=role)
+    return {"id": lid}
+
+
+@app.delete("/api/visits/{vid}/links")
+def api_visit_unlink_record(vid: int, kind: str = "correspondence", record_id: int = Query(...), role: str = "related"):
+    visits.unlink_record(vid, kind, record_id, role=role)
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- Voyages & Crew Reports
 @app.get("/api/voyages")
-def api_list_voyages(text: str = "", state: str = "", category_id: int | None = None):
+def api_list_voyages(
+    text: str = "",
+    state: str = "",
+    category_id: int | None = None,
+    report: str = "",
+    crew: str = "",
+    data_state: str = "",
+):
     rows = voyages.list_voyages(text=text, category_id=category_id, state=state or None, scoped=True)
+    if report or crew or data_state:
+        rows = voyages.filter_voyages(rows, report=report, crew=crew, data=data_state)
     return _clean({"rows": rows, "summary": voyages.summarize(rows)})
 
 
 @app.get("/api/voyages/stats")
-def api_voyages_stats(period: str = "all", sort_by: str = "voyages"):
-    st = voyages.statistics(period=period)
-    pst = voyages.person_statistics(period=period, sort_by=sort_by)
+def api_voyages_stats(
+    period: str = "all",
+    sort_by: str = "voyages",
+    branch_id: int | None = None,
+    text: str = "",
+    include_zero: bool = False,
+    include_upcoming: bool = False,
+):
+    st = voyages.statistics(period=period, scoped=True)
+    pst = voyages.person_statistics(
+        period=period,
+        sort_by=sort_by,
+        branch_id=branch_id,
+        text=text,
+        include_zero=include_zero,
+        include_upcoming=include_upcoming,
+        scoped=True,
+    )
     return _clean({"ship": st, "persons": pst})
+
+
+@app.get("/api/voyages/stats/export-excel")
+def api_voyages_stats_export(
+    period: str = "all",
+    sort_by: str = "hours",
+    branch_id: int | None = None,
+    text: str = "",
+    include_zero: bool = False,
+    include_upcoming: bool = False,
+):
+    path = voyages.export_person_statistics(
+        period=period,
+        sort_by=sort_by,
+        branch_id=branch_id,
+        text=text,
+        include_zero=include_zero,
+        include_upcoming=include_upcoming,
+        scoped=True,
+    )
+    return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @app.get("/api/voyages/{vid}")
 def api_get_voyage(vid: int):
-    return _clean(voyages.get_voyage(vid))
+    out = voyages.get_voyage(vid)
+    out["links"] = voyages.get_voyage_links(vid)
+    out["members"] = voyages.get_members(vid)
+    return _clean(out)
 
 
 @app.post("/api/voyages")
@@ -1135,6 +1217,51 @@ def api_update_voyage(vid: int, payload: dict[str, Any]):
 @app.delete("/api/voyages/{vid}")
 def api_delete_voyage(vid: int):
     voyages.delete_voyage(vid)
+    return {"ok": True}
+
+
+@app.put("/api/voyages/{vid}/sea-data")
+def api_voyage_sea_data(vid: int, payload: dict[str, Any]):
+    voyages.set_sea_data(vid, payload.get("sea_hours"), payload.get("nautical_miles"))
+    return {"ok": True}
+
+
+@app.put("/api/voyages/{vid}/members")
+def api_voyage_members(vid: int, payload: dict[str, Any]):
+    person_ids = [int(x) for x in (payload.get("person_ids") or []) if x]
+    res = voyages.set_members(vid, person_ids)
+    return _clean(res)
+
+
+@app.put("/api/voyages/{vid}/crew-list")
+def api_voyage_crew_list(vid: int, payload: dict[str, Any]):
+    raw = str(payload.get("link") or "").strip()
+    if raw:
+        voyages.set_crew_list(vid, raw)
+    else:
+        voyages.clear_crew_list(vid)
+    return {"ok": True}
+
+
+@app.put("/api/voyages/{vid}/report")
+def api_voyage_report(vid: int, payload: dict[str, Any]):
+    rid = payload.get("record_id")
+    if rid:
+        voyages.set_success_report(vid, int(rid))
+    else:
+        voyages.clear_success_report(vid)
+    return {"ok": True}
+
+
+@app.post("/api/voyages/{vid}/links")
+def api_voyage_link_record(vid: int, payload: dict[str, Any]):
+    lid = voyages.link_record(vid, str(payload.get("kind") or "correspondence"), int(payload["record_id"]))
+    return {"id": lid}
+
+
+@app.delete("/api/voyages/{vid}/links")
+def api_voyage_unlink_record(vid: int, kind: str = "correspondence", record_id: int = Query(...)):
+    voyages.unlink_record(vid, kind, record_id)
     return {"ok": True}
 
 

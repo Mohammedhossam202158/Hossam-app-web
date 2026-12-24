@@ -1788,17 +1788,53 @@
   }
 
   // ---------------------------------------------------------------- 5. Visits
+  const visitFilter = { text: "", company_id: "", visit_type_id: "", report: "", date_from: "", date_to: "" };
+
   async function renderVisits(root) {
-    const data = await api("/api/visits");
+    const p = new URLSearchParams();
+    if (visitFilter.text) p.set("text", visitFilter.text);
+    if (visitFilter.company_id) p.set("company_id", visitFilter.company_id);
+    if (visitFilter.visit_type_id) p.set("visit_type_id", visitFilter.visit_type_id);
+    if (visitFilter.report) p.set("report", visitFilter.report);
+    if (visitFilter.date_from) p.set("date_from", visitFilter.date_from);
+    if (visitFilter.date_to) p.set("date_to", visitFilter.date_to);
+
+    const [data, companies, types] = await Promise.all([
+      api(`/api/visits?${p.toString()}`),
+      api("/api/lookups/company?active_only=true"),
+      api("/api/lookups/visit_type?active_only=true"),
+    ]);
     const rows = data.rows || [];
     root.innerHTML = `
       <div class="page-header">
         <h2>الزيارات <span class="badge badge-neutral">${rows.length}</span></h2>
         ${can("create") ? `<button id="btn-add-visit" class="btn btn-primary">+ إضافة زيارة</button>` : ""}
       </div>
+
+      <form id="visit-filter-form" class="filter-bar">
+        <input type="search" name="text" value="${esc(visitFilter.text)}" placeholder="بحث بالشركة أو الملاحظات..." />
+        <select name="company_id">
+          <option value="">كل الشركات</option>
+          ${(companies.rows || []).map((c) => `<option value="${c.id}" ${String(visitFilter.company_id) === String(c.id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+        </select>
+        <select name="visit_type_id">
+          <option value="">كل الأنواع</option>
+          ${(types.rows || []).map((t) => `<option value="${t.id}" ${String(visitFilter.visit_type_id) === String(t.id) ? "selected" : ""}>${esc(t.name)}</option>`).join("")}
+        </select>
+        <select name="report">
+          <option value="">حالة التقرير (الكل)</option>
+          <option value="missing" ${visitFilter.report === "missing" ? "selected" : ""}>بدون تقرير نجاح</option>
+          <option value="has" ${visitFilter.report === "has" ? "selected" : ""}>لها تقرير نجاح</option>
+        </select>
+        <input type="date" name="date_from" value="${esc(visitFilter.date_from)}" title="من تاريخ" />
+        <input type="date" name="date_to" value="${esc(visitFilter.date_to)}" title="إلى تاريخ" />
+        <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
+        <button type="button" id="btn-visit-reset" class="btn btn-ghost btn-sm">مسح</button>
+      </form>
+
       <div class="table-wrap">
         <table>
-          <thead><tr><th>الشركة</th><th>النوع</th><th>من</th><th>إلى</th><th>المسؤول</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+          <thead><tr><th>الشركة</th><th>النوع</th><th>من</th><th>إلى</th><th>المسؤول / مسؤول التقرير</th><th>الحالة</th><th>إجراءات</th></tr></thead>
           <tbody>
             ${rows.length ? rows.map((v) => `
               <tr>
@@ -1806,10 +1842,17 @@
                 <td>${esc(v.visit_type_name || "—")}</td>
                 <td>${esc(v.start_date)}</td>
                 <td>${esc(v.end_date)}</td>
-                <td>${esc(v.responsible_name || "—")}</td>
+                <td>
+                  <div>${esc(v.responsible_name || "—")}</div>
+                  ${v.report_owner_name ? `<div class="muted" style="font-size:11px">تقرير: ${esc(v.report_owner_name)}</div>` : ""}
+                </td>
                 <td><span class="badge ${v.state.key === "completed" ? "badge-success" : v.state.key === "needs_report" ? "badge-danger" : "badge-info"}">${esc(v.state.label)}</span></td>
                 <td>
-                  ${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-visit-btn" data-id="${v.id}">حذف</button>` : "—"}
+                  <div class="actions-row">
+                    <button class="btn btn-sm btn-secondary view-visit-btn" data-id="${v.id}">تفاصيل</button>
+                    ${can("edit") ? `<button class="btn btn-sm btn-ghost edit-visit-btn" data-id="${v.id}">تعديل</button>` : ""}
+                    ${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-visit-btn" data-id="${v.id}">حذف</button>` : ""}
+                  </div>
                 </td>
               </tr>
             `).join("") : `<tr><td colspan="7" class="empty-cell">لا توجد زيارات مسجلة.</td></tr>`}
@@ -1817,8 +1860,26 @@
         </table>
       </div>
     `;
-    const addBtn = $("#btn-add-visit");
-    if (addBtn) addBtn.addEventListener("click", () => openVisitForm(() => renderVisits(root)));
+
+    $("#visit-filter-form", root).addEventListener("submit", (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      visitFilter.text = String(fd.get("text") || "").trim();
+      visitFilter.company_id = String(fd.get("company_id") || "");
+      visitFilter.visit_type_id = String(fd.get("visit_type_id") || "");
+      visitFilter.report = String(fd.get("report") || "");
+      visitFilter.date_from = String(fd.get("date_from") || "");
+      visitFilter.date_to = String(fd.get("date_to") || "");
+      renderVisits(root);
+    });
+    $("#btn-visit-reset", root).addEventListener("click", () => {
+      Object.assign(visitFilter, { text: "", company_id: "", visit_type_id: "", report: "", date_from: "", date_to: "" });
+      renderVisits(root);
+    });
+    const addBtn = $("#btn-add-visit", root);
+    if (addBtn) addBtn.addEventListener("click", () => openVisitForm(null, () => renderVisits(root)));
+    $$(".view-visit-btn", root).forEach((b) => b.addEventListener("click", () => openVisitDetails(Number(b.dataset.id), () => renderVisits(root))));
+    $$(".edit-visit-btn", root).forEach((b) => b.addEventListener("click", () => openVisitForm(Number(b.dataset.id), () => renderVisits(root))));
     $$(".del-visit-btn", root).forEach((b) => b.addEventListener("click", async () => {
       if (!(await confirmAction("حذف هذه الزيارة؟"))) return;
       try {
@@ -1829,57 +1890,247 @@
     }));
   }
 
-  async function openVisitForm(onSaved) {
-    const [companies, types, persons] = await Promise.all([
+  async function openVisitDetails(vid, onRefresh) {
+    const v = await api(`/api/visits/${vid}`);
+    const canEdit = can("edit");
+    const reloadThis = () => openVisitDetails(vid, onRefresh);
+    const reportsList = v.report_links || v.reports || [];
+    const relatedList = v.related_links || v.related || [];
+
+    openModal(`تفاصيل الزيارة — ${v.company_name || `#${vid}`}`, `
+      <div class="form-stack">
+        <div class="form-grid">
+          <div><span class="muted">الشركة:</span> <strong>${esc(v.company_name || "—")}</strong></div>
+          <div><span class="muted">نوع الزيارة:</span> <strong>${esc(v.visit_type_name || "—")}</strong></div>
+          <div><span class="muted">من:</span> <strong>${esc(v.start_date)}</strong></div>
+          <div><span class="muted">إلى:</span> <strong>${esc(v.end_date)}</strong></div>
+          <div><span class="muted">المسؤول:</span> <strong>${esc(v.responsible_name || "—")}</strong></div>
+          <div><span class="muted">مسؤول التقرير:</span> <strong>${esc(v.report_owner_name || "—")}</strong></div>
+          <div><span class="muted">الحالة:</span> <span class="badge ${v.state?.key === "completed" ? "badge-success" : v.state?.key === "needs_report" ? "badge-danger" : "badge-info"}">${esc(v.state?.label || "—")}</span></div>
+        </div>
+        ${v.notes ? `<div><span class="muted">ملاحظات:</span><div>${esc(v.notes)}</div></div>` : ""}
+
+        <div class="actions-row">
+          ${canEdit ? `<button id="btn-vd-edit" class="btn btn-secondary btn-sm">✏️ تعديل الزيارة</button>` : ""}
+        </div>
+
+        <div class="detail-section">
+          <h4>تقرير نجاح الزيارة (${reportsList.length})</h4>
+          <div class="form-stack">
+            ${reportsList.length ? reportsList.map((rl) => `
+              <div class="att-item">
+                <button type="button" class="btn btn-ghost btn-sm visit-jump-rec" data-kind="${esc(rl.kind || "correspondence")}" data-id="${rl.record_id}">
+                  📄 <strong>${esc(rl.number || `#${rl.record_id}`)}</strong> — ${esc(rl.title || "")}
+                </button>
+                ${canEdit ? `<button type="button" class="btn btn-sm btn-danger-outline visit-unlink-btn" data-kind="${esc(rl.kind || "correspondence")}" data-id="${rl.record_id}" data-role="success_report">فك الربط</button>` : ""}
+              </div>
+            `).join("") : `<div class="muted" style="font-size:12px">لم يُربط تقرير نجاح بعد.</div>`}
+            ${canEdit ? `
+              <div class="actions-row" style="margin-top:6px;flex-wrap:wrap">
+                <select id="vlink-kind-rep" class="select-sm"><option value="correspondence">مكاتبة</option><option value="signal">إشارة</option></select>
+                <input id="vlink-q-rep" type="search" placeholder="ابحث برقم أو عنوان تقرير النجاح (صادر)..." style="flex:1;min-width:160px" />
+                <button type="button" id="btn-vlink-search-rep" class="btn btn-sm btn-primary">بحث وربط تقرير</button>
+              </div>
+              <div id="vlink-res-rep" class="form-stack"></div>
+            ` : ""}
+          </div>
+        </div>
+
+        <div class="detail-section">
+          <h4>المكاتبات والإشارات المرتبطة بالزيارة (${relatedList.length})</h4>
+          <div class="form-stack">
+            ${relatedList.length ? relatedList.map((rl) => `
+              <div class="att-item">
+                <button type="button" class="btn btn-ghost btn-sm visit-jump-rec" data-kind="${esc(rl.kind || "correspondence")}" data-id="${rl.record_id}">
+                  🔗 <strong>${esc(rl.number || `#${rl.record_id}`)}</strong> — ${esc(rl.title || "")}
+                </button>
+                ${canEdit ? `<button type="button" class="btn btn-sm btn-danger-outline visit-unlink-btn" data-kind="${esc(rl.kind || "correspondence")}" data-id="${rl.record_id}" data-role="related">فك الربط</button>` : ""}
+              </div>
+            `).join("") : `<div class="muted" style="font-size:12px">لا توجد سجلات مرتبطة.</div>`}
+            ${canEdit ? `
+              <div class="actions-row" style="margin-top:6px;flex-wrap:wrap">
+                <select id="vlink-kind-rel" class="select-sm"><option value="correspondence">مكاتبة</option><option value="signal">إشارة</option></select>
+                <input id="vlink-q-rel" type="search" placeholder="ابحث برقم أو عنوان سجل لربطه..." style="flex:1;min-width:160px" />
+                <button type="button" id="btn-vlink-search-rel" class="btn btn-sm btn-secondary">بحث للربط</button>
+              </div>
+              <div id="vlink-res-rel" class="form-stack"></div>
+            ` : ""}
+          </div>
+        </div>
+      </div>
+    `);
+
+    const editBtn = $("#btn-vd-edit", modal);
+    if (editBtn) editBtn.addEventListener("click", () => openVisitForm(vid, () => { onRefresh(); reloadThis(); }));
+
+    $$(".visit-jump-rec", modal).forEach((b) => b.addEventListener("click", () => openRecordDetails(b.dataset.kind, Number(b.dataset.id), reloadThis)));
+    $$(".visit-unlink-btn", modal).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/visits/${vid}/links?kind=${encodeURIComponent(b.dataset.kind)}&record_id=${b.dataset.id}&role=${encodeURIComponent(b.dataset.role)}`, { method: "DELETE" });
+        toast("تم فك الربط.", "success");
+        onRefresh();
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+
+    const wireVisitLinkSearch = (suffix, role) => {
+      const btn = $(`#btn-vlink-search-${suffix}`, modal);
+      if (!btn) return;
+      btn.addEventListener("click", async () => {
+        const k = $(`#vlink-kind-${suffix}`, modal).value;
+        const q = $(`#vlink-q-${suffix}`, modal).value.trim();
+        if (!q) return;
+        const found = await api(`/api/records/${k}?text=${encodeURIComponent(q)}&limit=10`);
+        const box = $(`#vlink-res-${suffix}`, modal);
+        box.innerHTML = (found.rows || []).length ? found.rows.map((c) => `
+          <div class="att-item">
+            <span><strong>${esc(c.type)} ${esc(c.number)}</strong> — ${esc(c.title)}</span>
+            <button type="button" class="btn btn-sm btn-primary do-vlink" data-id="${c.id}">+ ربط</button>
+          </div>
+        `).join("") : `<div class="muted" style="font-size:12px">لا توجد نتائج.</div>`;
+        $$(".do-vlink", box).forEach((lb) => lb.addEventListener("click", async () => {
+          try {
+            await api(`/api/visits/${vid}/links`, { method: "POST", body: { kind: k, record_id: Number(lb.dataset.id), role } });
+            toast(role === "success_report" ? "تم ربط تقرير نجاح الزيارة." : "تم ربط السجل بالزيارة.", "success");
+            onRefresh();
+            reloadThis();
+          } catch (ex) { toast(ex.message, "error"); }
+        }));
+      });
+    };
+    wireVisitLinkSearch("rep", "success_report");
+    wireVisitLinkSearch("rel", "related");
+  }
+
+  async function openVisitForm(vid, onSaved) {
+    const [companies, types, lks, existing] = await Promise.all([
       api("/api/lookups/company?active_only=true"),
       api("/api/lookups/visit_type?active_only=true"),
-      api("/api/lookups/person?active_only=true"),
+      loadRecordLookups(),
+      vid ? api(`/api/visits/${vid}`) : Promise.resolve(null),
     ]);
     const today = new Date().toISOString().slice(0, 10);
-    openModal("إضافة زيارة جديدة", `
+    const v = existing || { start_date: today, end_date: today };
+    const tMap = v.targets || { branch: [], person: [], position: [] };
+    const selB = new Set((tMap.branch || []).map((x) => typeof x === "object" ? x.id : x));
+    const selP = new Set((tMap.person || []).map((x) => typeof x === "object" ? x.id : x));
+    const selPos = new Set((tMap.position || []).map((x) => typeof x === "object" ? x.id : x));
+
+    openModal(vid ? "تعديل زيارة" : "إضافة زيارة جديدة", `
       <form id="visit-form" class="form-stack">
         <div class="form-grid">
           <label class="field"><span>الشركة</span>
             <select name="company_id" required>
               <option value="">— اختر شركة —</option>
-              ${(companies.rows || []).map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}
+              ${(companies.rows || []).map((c) => `<option value="${c.id}" ${v.company_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
             </select>
           </label>
           <label class="field"><span>نوع الزيارة</span>
             <select name="visit_type_id" required>
               <option value="">— اختر النوع —</option>
-              ${(types.rows || []).map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("")}
+              ${(types.rows || []).map((t) => `<option value="${t.id}" ${v.visit_type_id === t.id ? "selected" : ""}>${esc(t.name)}</option>`).join("")}
             </select>
           </label>
-          <label class="field"><span>تاريخ البداية</span><input name="start_date" type="date" required value="${today}" /></label>
-          <label class="field"><span>تاريخ النهاية</span><input name="end_date" type="date" required value="${today}" /></label>
+          <label class="field"><span>تاريخ البداية</span><input name="start_date" type="date" required value="${esc(v.start_date || today)}" /></label>
+          <label class="field"><span>تاريخ النهاية</span><input name="end_date" type="date" required value="${esc(v.end_date || today)}" /></label>
         </div>
-        <label class="field"><span>المسؤول</span>
-          <select name="responsible_person_id">
-            <option value="">— اختياري —</option>
-            ${(persons.rows || []).map((p) => `<option value="${p.id}">${esc(p.label || p.name)}</option>`).join("")}
-          </select>
-        </label>
-        <label class="field"><span>ملاحظات</span><textarea name="notes"></textarea></label>
-        <button class="btn btn-primary" type="submit">حفظ الزيارة</button>
+        <div class="form-grid">
+          <label class="field"><span>موضوع الزيارة / الوصف</span><input name="subject" required value="${esc(v.subject || "")}" placeholder="مثال: صيانة أجهزة الملاحة" /></label>
+          <label class="check-field" style="align-self:end;padding-bottom:8px"><input type="checkbox" name="is_general" ${v.is_general ? "checked" : ""} /> زيارة عامة (لكل السفينة)</label>
+        </div>
+        <div class="form-grid">
+          <label class="field"><span>المسؤول</span>
+            <select name="responsible_person_id">
+              <option value="">— اختياري —</option>
+              ${lks.persons.map((p) => `<option value="${p.id}" ${v.responsible_person_id === p.id ? "selected" : ""}>${esc(p.label || p.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="field"><span>نوع مسؤول التقرير</span>
+            <select name="report_owner_type" id="vf-ro-type">
+              <option value="">— غير محدد —</option>
+              <option value="person" ${v.report_owner_type === "person" ? "selected" : ""}>شخص</option>
+              <option value="branch" ${v.report_owner_type === "branch" ? "selected" : ""}>فرع</option>
+              <option value="position" ${v.report_owner_type === "position" ? "selected" : ""}>عمل إضافي</option>
+            </select>
+          </label>
+          <label class="field"><span>مسؤول تقرير النجاح</span>
+            <select name="report_owner_id" id="vf-ro-id">
+              <option value="">— اختر —</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="detail-section">
+          <h4>جهات الزيارة (الأفرع / الأشخاص / الأعمال الإضافية)</h4>
+          <div class="form-stack">
+            <div>
+              <div class="muted" style="font-size:12px;margin-bottom:4px">الأفرع:</div>
+              <div class="chip-list">
+                ${lks.branches.map((b) => `<label class="chip-check"><input type="checkbox" name="t_branch" value="${b.id}" ${selB.has(b.id) ? "checked" : ""} /> ${esc(b.name)}</label>`).join("") || `<span class="muted">لا توجد أفرع</span>`}
+              </div>
+            </div>
+            <div>
+              <div class="muted" style="font-size:12px;margin-bottom:4px">الأشخاص:</div>
+              <div class="chip-list">
+                ${lks.persons.map((p) => `<label class="chip-check"><input type="checkbox" name="t_person" value="${p.id}" ${selP.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">لا يوجد أشخاص</span>`}
+              </div>
+            </div>
+            <div>
+              <div class="muted" style="font-size:12px;margin-bottom:4px">الأعمال الإضافية:</div>
+              <div class="chip-list">
+                ${lks.positions.map((p) => `<label class="chip-check"><input type="checkbox" name="t_position" value="${p.id}" ${selPos.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">لا توجد أعمال إضافية</span>`}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <label class="field"><span>ملاحظات</span><textarea name="notes">${esc(v.notes || "")}</textarea></label>
+        <div class="actions-row" style="justify-content:flex-end">
+          <button type="button" id="btn-vf-cancel" class="btn btn-ghost">إلغاء</button>
+          <button class="btn btn-primary" type="submit">حفظ الزيارة</button>
+        </div>
       </form>
     `);
+
+    const roType = $("#vf-ro-type", modal);
+    const roId = $("#vf-ro-id", modal);
+    const fillOwnerOpts = (preselectId) => {
+      const map = { person: lks.persons, branch: lks.branches, position: lks.positions };
+      const arr = map[roType.value] || [];
+      roId.innerHTML = `<option value="">— اختر —</option>` + arr.map((x) => `<option value="${x.id}" ${String(preselectId || "") === String(x.id) ? "selected" : ""}>${esc(x.name)}</option>`).join("");
+    };
+    fillOwnerOpts(v.report_owner_id);
+    roType.addEventListener("change", () => fillOwnerOpts(null));
+    $("#btn-vf-cancel", modal).addEventListener("click", closeModal);
+
     $("#visit-form", modal).addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
+      const targets = {
+        branch: fd.getAll("t_branch").map(Number).filter(Boolean),
+        person: fd.getAll("t_person").map(Number).filter(Boolean),
+        position: fd.getAll("t_position").map(Number).filter(Boolean),
+      };
+      const rot = String(fd.get("report_owner_type") || "") || null;
+      const roid = fd.get("report_owner_id") ? Number(fd.get("report_owner_id")) : null;
       try {
-        await api("/api/visits", {
-          method: "POST",
+        await api(vid ? `/api/visits/${vid}` : "/api/visits", {
+          method: vid ? "PUT" : "POST",
           body: {
             company_id: Number(fd.get("company_id")),
             visit_type_id: Number(fd.get("visit_type_id")),
+            subject: String(fd.get("subject") || "").trim(),
+            is_general: fd.get("is_general") === "on",
             start_date: fd.get("start_date"),
             end_date: fd.get("end_date"),
             responsible_person_id: fd.get("responsible_person_id") ? Number(fd.get("responsible_person_id")) : null,
+            report_owner_type: rot && roid ? rot : null,
+            report_owner_id: rot && roid ? roid : null,
             notes: fd.get("notes"),
+            targets,
           },
         });
-        toast("تمت إضافة الزيارة.", "success");
+        toast(vid ? "تم تحديث الزيارة." : "تمت إضافة الزيارة.", "success");
         closeModal();
         onSaved();
       } catch (ex) { toast(ex.message, "error"); }
@@ -1887,19 +2138,123 @@
   }
 
   // ---------------------------------------------------------------- 6. Voyages & Crew Reports
+  const voyageState = {
+    tab: "list", // "list" | "stats"
+    text: "", state: "", category_id: "",
+    statsPeriod: "all", statsSort: "voyages", statsBranch: "", statsText: "", includeZero: false, includeUpcoming: false,
+  };
+
+  async function openCrewReportDialog(voyagesList) {
+    const crewRes = await api("/api/lookups/voyage_crew?active_only=true");
+    const crew = crewRes.rows || [];
+    openModal("تخصيص تقرير الطاقم (PDF / Word)", `
+      <form id="crew-rep-form" class="form-stack">
+        <div class="form-grid">
+          <label class="field"><span>نوع التقرير</span>
+            <select name="kind" id="cr-kind">
+              <option value="totals">إجماليات الطاقم الكلي</option>
+              <option value="person">تقرير فرد محدد</option>
+              <option value="voyage">تقرير طلعة محددة</option>
+            </select>
+          </label>
+          <label class="field"><span>الفترة</span>
+            <select name="period">
+              <option value="all">كل الفترات</option>
+              <option value="year">العام الحالي</option>
+              <option value="quarter">الربع الحالي</option>
+              <option value="month">الشهر الحالي</option>
+            </select>
+          </label>
+        </div>
+        <label class="field hidden" id="cr-person-wrap"><span>اختر الفرد</span>
+          <select name="person_id">
+            <option value="">— اختر —</option>
+            ${crew.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("")}
+          </select>
+        </label>
+        <label class="field hidden" id="cr-voyage-wrap"><span>اختر الطلعة</span>
+          <select name="voyage_id">
+            <option value="">— اختر —</option>
+            ${(voyagesList || []).map((v) => `<option value="${v.id}">${esc(v.name)} (${esc((v.start_at || "").slice(0, 10))})</option>`).join("")}
+          </select>
+        </label>
+        <div class="actions-row" style="justify-content:flex-end">
+          <button type="button" id="btn-cr-cancel" class="btn btn-ghost">إلغاء</button>
+          <button type="button" id="btn-cr-word" class="btn btn-secondary">📝 تصدير Word</button>
+          <button type="submit" class="btn btn-primary">🖨️ عرض / طباعة PDF</button>
+        </div>
+      </form>
+    `);
+    const kindSel = $("#cr-kind", modal);
+    const syncVis = () => {
+      $("#cr-person-wrap", modal).classList.toggle("hidden", kindSel.value !== "person");
+      $("#cr-voyage-wrap", modal).classList.toggle("hidden", kindSel.value !== "voyage");
+    };
+    kindSel.addEventListener("change", syncVis);
+    const buildQ = () => {
+      const fd = new FormData($("#crew-rep-form", modal));
+      const p = new URLSearchParams();
+      p.set("kind", String(fd.get("kind") || "totals"));
+      p.set("period", String(fd.get("period") || "all"));
+      if (fd.get("kind") === "person" && fd.get("person_id")) p.set("person_id", String(fd.get("person_id")));
+      if (fd.get("kind") === "voyage" && fd.get("voyage_id")) p.set("voyage_id", String(fd.get("voyage_id")));
+      return p.toString();
+    };
+    $("#btn-cr-cancel", modal).addEventListener("click", closeModal);
+    $("#btn-cr-word", modal).addEventListener("click", () => {
+      window.location.href = authedUrl(`/api/crew-report/word?${buildQ()}`);
+    });
+    $("#crew-rep-form", modal).addEventListener("submit", (e) => {
+      e.preventDefault();
+      window.open(authedUrl(`/api/crew-report/html?${buildQ()}`), "_blank");
+    });
+  }
+
   async function renderVoyages(root) {
-    const data = await api("/api/voyages");
+    if (voyageState.tab === "stats") {
+      await renderVoyageStats(root);
+      return;
+    }
+    const p = new URLSearchParams();
+    if (voyageState.text) p.set("text", voyageState.text);
+    if (voyageState.state) p.set("state", voyageState.state);
+    if (voyageState.category_id) p.set("category_id", voyageState.category_id);
+
+    const [data, cats] = await Promise.all([
+      api(`/api/voyages?${p.toString()}`),
+      api("/api/lookups/voyage_category?active_only=true"),
+    ]);
     const rows = data.rows || [];
     const sum = data.summary || {};
+
     root.innerHTML = `
       <div class="page-header">
         <h2>طلعات الإبحار <span class="badge badge-neutral">${sum.count ?? rows.length} طلعة • ${sum.hours ?? 0} س • ${sum.miles ?? 0} ميل</span></h2>
         <div class="actions-row">
-          ${can("create") ? `<button id="btn-add-voyage" class="btn btn-primary">+ إضافة طلعة</button>` : ""}
-          <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/crew-report/html?kind=totals")}" target="_blank">🖨️ تقرير الطاقم (PDF / طباعة)</a>
-          <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/crew-report/word?kind=totals")}">📝 تقرير الطاقم (Word)</a>
+          <button id="tab-voy-list" class="btn btn-primary btn-sm">⚓ الطلعات</button>
+          <button id="tab-voy-stats" class="btn btn-secondary btn-sm">📊 الإحصاءات</button>
+          ${can("create") ? `<button id="btn-add-voyage" class="btn btn-primary btn-sm">+ إضافة طلعة</button>` : ""}
+          <button id="btn-crew-report-dlg" class="btn btn-secondary btn-sm">📝 تقارير الطاقم</button>
         </div>
       </div>
+
+      <form id="voy-filter-form" class="filter-bar">
+        <input type="search" name="text" value="${esc(voyageState.text)}" placeholder="بحث بالاسم أو الموضوع أو رقم البند..." />
+        <select name="category_id">
+          <option value="">كل البنود</option>
+          ${(cats.rows || []).map((c) => `<option value="${c.id}" ${String(voyageState.category_id) === String(c.id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+        </select>
+        <select name="state">
+          <option value="">كل الحالات</option>
+          <option value="ongoing" ${voyageState.state === "ongoing" ? "selected" : ""}>جارية الآن</option>
+          <option value="upcoming" ${voyageState.state === "upcoming" ? "selected" : ""}>قادمة</option>
+          <option value="needs_completion" ${voyageState.state === "needs_completion" ? "selected" : ""}>تحتاج استكمال</option>
+          <option value="completed" ${voyageState.state === "completed" ? "selected" : ""}>مكتملة</option>
+        </select>
+        <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
+        <button type="button" id="btn-voy-reset" class="btn btn-ghost btn-sm">مسح</button>
+      </form>
+
       <div class="table-wrap">
         <table>
           <thead><tr><th>الاسم</th><th>البند</th><th>الموضوع</th><th>البداية</th><th>النهاية</th><th>الساعات / الأميال</th><th>الحالة</th><th>إجراءات</th></tr></thead>
@@ -1914,7 +2269,11 @@
                 <td>${esc(v.sea_hours ?? "—")} س / ${esc(v.nautical_miles ?? "—")} ميل</td>
                 <td><span class="badge ${v.state.key === "completed" ? "badge-success" : v.state.key === "needs_completion" ? "badge-danger" : "badge-info"}">${esc(v.state.label)}</span></td>
                 <td>
-                  ${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-voyage-btn" data-id="${v.id}">حذف</button>` : "—"}
+                  <div class="actions-row">
+                    <button class="btn btn-sm btn-secondary view-voyage-btn" data-id="${v.id}">تفاصيل</button>
+                    ${can("edit") ? `<button class="btn btn-sm btn-ghost edit-voyage-btn" data-id="${v.id}">تعديل</button>` : ""}
+                    ${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-voyage-btn" data-id="${v.id}">حذف</button>` : ""}
+                  </div>
                 </td>
               </tr>
             `).join("") : `<tr><td colspan="8" class="empty-cell">لا توجد طلعات مسجلة.</td></tr>`}
@@ -1922,8 +2281,25 @@
         </table>
       </div>
     `;
-    const addBtn = $("#btn-add-voyage");
-    if (addBtn) addBtn.addEventListener("click", () => openVoyageForm(() => renderVoyages(root)));
+
+    $("#tab-voy-stats", root).addEventListener("click", () => { voyageState.tab = "stats"; renderVoyages(root); });
+    $("#btn-crew-report-dlg", root).addEventListener("click", () => openCrewReportDialog(rows));
+    $("#voy-filter-form", root).addEventListener("submit", (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      voyageState.text = String(fd.get("text") || "").trim();
+      voyageState.category_id = String(fd.get("category_id") || "");
+      voyageState.state = String(fd.get("state") || "");
+      renderVoyages(root);
+    });
+    $("#btn-voy-reset", root).addEventListener("click", () => {
+      Object.assign(voyageState, { text: "", state: "", category_id: "" });
+      renderVoyages(root);
+    });
+    const addBtn = $("#btn-add-voyage", root);
+    if (addBtn) addBtn.addEventListener("click", () => openVoyageForm(null, () => renderVoyages(root)));
+    $$(".view-voyage-btn", root).forEach((b) => b.addEventListener("click", () => openVoyageDetails(Number(b.dataset.id), () => renderVoyages(root))));
+    $$(".edit-voyage-btn", root).forEach((b) => b.addEventListener("click", () => openVoyageForm(Number(b.dataset.id), () => renderVoyages(root))));
     $$(".del-voyage-btn", root).forEach((b) => b.addEventListener("click", async () => {
       if (!(await confirmAction("حذف هذه الطلعة؟"))) return;
       try {
@@ -1934,37 +2310,384 @@
     }));
   }
 
-  async function openVoyageForm(onSaved) {
-    const cats = await api("/api/lookups/voyage_category?active_only=true");
-    openModal("إضافة طلعة إبحار", `
+  async function renderVoyageStats(root) {
+    const p = new URLSearchParams();
+    p.set("period", voyageState.statsPeriod);
+    p.set("sort_by", voyageState.statsSort);
+    if (voyageState.statsBranch) p.set("branch_id", voyageState.statsBranch);
+    if (voyageState.statsText) p.set("text", voyageState.statsText);
+    if (voyageState.includeZero) p.set("include_zero", "true");
+    if (voyageState.includeUpcoming) p.set("include_upcoming", "true");
+
+    const [stRes, brRes] = await Promise.all([
+      api(`/api/voyages/stats?${p.toString()}`),
+      api("/api/lookups/branch?active_only=true"),
+    ]);
+    const ship = stRes.ship || {};
+    const personsData = stRes.persons || {};
+    const personRows = personsData.rows || [];
+    const byCat = ship.by_category || [];
+
+    root.innerHTML = `
+      <div class="page-header">
+        <h2>إحصاءات طلعات الإبحار والطاقم</h2>
+        <div class="actions-row">
+          <button id="tab-voy-list" class="btn btn-secondary btn-sm">⚓ الطلعات</button>
+          <button id="tab-voy-stats" class="btn btn-primary btn-sm">📊 الإحصاءات</button>
+          ${can("export") ? `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/voyages/stats/export-excel?${p.toString()}`)}">📊 تصدير Excel للأفراد</a>` : ""}
+        </div>
+      </div>
+
+      <form id="vstats-filter-form" class="filter-bar">
+        <select name="period">
+          <option value="all" ${voyageState.statsPeriod === "all" ? "selected" : ""}>كل الفترات</option>
+          <option value="year" ${voyageState.statsPeriod === "year" ? "selected" : ""}>العام الحالي</option>
+          <option value="quarter" ${voyageState.statsPeriod === "quarter" ? "selected" : ""}>الربع الحالي</option>
+          <option value="month" ${voyageState.statsPeriod === "month" ? "selected" : ""}>الشهر الحالي</option>
+        </select>
+        <select name="sort_by">
+          <option value="voyages" ${voyageState.statsSort === "voyages" ? "selected" : ""}>ترتيب بعدد الطلعات</option>
+          <option value="hours" ${voyageState.statsSort === "hours" ? "selected" : ""}>ترتيب بساعات الإبحار</option>
+          <option value="miles" ${voyageState.statsSort === "miles" ? "selected" : ""}>ترتيب بالأميال</option>
+        </select>
+        <select name="branch_id">
+          <option value="">كل الأفرع</option>
+          ${(brRes.rows || []).map((b) => `<option value="${b.id}" ${String(voyageState.statsBranch) === String(b.id) ? "selected" : ""}>${esc(b.name)}</option>`).join("")}
+        </select>
+        <input type="search" name="text" value="${esc(voyageState.statsText)}" placeholder="بحث باسم الفرد..." />
+        <label class="check-field"><input type="checkbox" name="include_zero" ${voyageState.includeZero ? "checked" : ""} /> تضمين (0 طلعة)</label>
+        <label class="check-field"><input type="checkbox" name="include_upcoming" ${voyageState.includeUpcoming ? "checked" : ""} /> تضمين القادمة</label>
+        <button type="submit" class="btn btn-primary btn-sm">تطبيق</button>
+      </form>
+
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">إجمالي الطلعات</div><div class="kpi-value">${esc(ship.count ?? ship.total_voyages ?? 0)}</div></div>
+        <div class="kpi-card success"><div class="kpi-label">إجمالي ساعات الإبحار</div><div class="kpi-value">${esc(ship.hours ?? ship.total_hours ?? 0)} س</div></div>
+        <div class="kpi-card success"><div class="kpi-label">إجمالي الأميال البحرية</div><div class="kpi-value">${esc(ship.miles ?? ship.total_miles ?? 0)} ميل</div></div>
+        <div class="kpi-card"><div class="kpi-label">عدد الأفراد في الجدول</div><div class="kpi-value">${personRows.length}</div></div>
+      </div>
+
+      ${byCat.length ? `
+        <div class="card" style="margin-top:14px">
+          <h3 style="margin-top:0">إحصائيات السفينة حسب البند</h3>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>البند</th><th>عدد الطلعات</th><th>الساعات</th><th>الأميال</th></tr></thead>
+              <tbody>
+                ${byCat.map((c) => `<tr><td><strong>${esc(c.name || c.category || "—")}</strong></td><td>${esc(c.count ?? 0)}</td><td>${esc(c.hours ?? 0)}</td><td>${esc(c.miles ?? 0)}</td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ` : ""}
+
+      <div class="card" style="margin-top:14px">
+        <h3 style="margin-top:0">إحصائيات الأفراد (${personRows.length})</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>الاسم</th><th>الفرع</th><th>الطلعات</th><th>الساعات</th><th>الأميال</th><th>تقرير</th></tr></thead>
+            <tbody>
+              ${personRows.length ? personRows.map((pr) => `
+                <tr>
+                  <td><strong>${esc(pr.label || pr.name || "—")}</strong></td>
+                  <td>${esc(pr.branch_name || pr.branch || "—")}</td>
+                  <td>${esc(pr.voyages ?? pr.count ?? 0)}</td>
+                  <td>${esc(pr.hours ?? 0)}</td>
+                  <td>${esc(pr.miles ?? 0)}</td>
+                  <td>
+                    <a class="btn btn-sm btn-secondary" href="${authedUrl(`/api/crew-report/html?kind=person&period=${encodeURIComponent(voyageState.statsPeriod)}&person_id=${pr.person_id || pr.id}`)}" target="_blank">🖨️ PDF</a>
+                  </td>
+                </tr>
+              `).join("") : `<tr><td colspan="6" class="empty-cell">لا توجد إحصائيات أفراد لهذه الفترة.</td></tr>`}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    $("#tab-voy-list", root).addEventListener("click", () => { voyageState.tab = "list"; renderVoyages(root); });
+    $("#vstats-filter-form", root).addEventListener("submit", (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      voyageState.statsPeriod = String(fd.get("period") || "all");
+      voyageState.statsSort = String(fd.get("sort_by") || "voyages");
+      voyageState.statsBranch = String(fd.get("branch_id") || "");
+      voyageState.statsText = String(fd.get("text") || "").trim();
+      voyageState.includeZero = fd.get("include_zero") === "on";
+      voyageState.includeUpcoming = fd.get("include_upcoming") === "on";
+      renderVoyageStats(root);
+    });
+  }
+
+  async function openVoyageDetails(vid, onRefresh) {
+    const [v, crewLookup] = await Promise.all([
+      api(`/api/voyages/${vid}`),
+      api("/api/lookups/voyage_crew?active_only=true"),
+    ]);
+    const canEdit = can("edit");
+    const reloadThis = () => openVoyageDetails(vid, onRefresh);
+    const members = v.members || [];
+    const memberIds = new Set(members.map((m) => m.person_id || m.id));
+    const linksObj = v.links || {};
+    const linkedRecs = linksObj.related || linksObj.links || [];
+    const repRec = linksObj.report || null;
+
+    openModal(`تفاصيل الطلعة — ${v.name}`, `
+      <div class="form-stack">
+        <div class="form-grid">
+          <div><span class="muted">البند:</span> <strong>${esc(v.category_name || "—")}</strong></div>
+          <div><span class="muted">الموضوع:</span> <strong>${esc(v.topic || "—")}</strong></div>
+          <div><span class="muted">البداية:</span> <strong>${esc(v.start_at)}</strong></div>
+          <div><span class="muted">النهاية:</span> <strong>${esc(v.end_at)}</strong></div>
+          <div><span class="muted">ساعات الإبحار:</span> <strong>${esc(v.sea_hours ?? "—")}</strong></div>
+          <div><span class="muted">الأميال البحرية:</span> <strong>${esc(v.nautical_miles ?? "—")}</strong></div>
+          <div><span class="muted">الحالة:</span> <span class="badge ${v.state?.key === "completed" ? "badge-success" : v.state?.key === "needs_completion" ? "badge-danger" : "badge-info"}">${esc(v.state?.label || "—")}</span></div>
+        </div>
+        ${v.notes ? `<div><span class="muted">ملاحظات:</span><div>${esc(v.notes)}</div></div>` : ""}
+
+        <div class="actions-row" style="flex-wrap:wrap">
+          ${canEdit ? `<button id="btn-voy-edit" class="btn btn-secondary btn-sm">✏️ تعديل البيانات</button>` : ""}
+          <a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/crew-report/html?kind=voyage&voyage_id=${vid}`)}" target="_blank">🖨️ تقرير طاقم الطلعة</a>
+          <a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/crew-report/word?kind=voyage&voyage_id=${vid}`)}">📝 Word</a>
+        </div>
+
+        ${canEdit ? `
+          <div class="detail-section">
+            <h4>بيانات الإبحار (الساعات والأميال)</h4>
+            <form id="voy-sea-form" class="actions-row" style="flex-wrap:wrap">
+              <input name="sea_hours" type="number" step="0.1" min="0" value="${esc(v.sea_hours ?? "")}" placeholder="ساعات الإبحار" style="width:150px" />
+              <input name="nautical_miles" type="number" step="0.1" min="0" value="${esc(v.nautical_miles ?? "")}" placeholder="الأميال البحرية" style="width:150px" />
+              <button type="submit" class="btn btn-sm btn-primary">حفظ بيانات الإبحار</button>
+            </form>
+          </div>
+
+          <div class="detail-section">
+            <h4>كشف الطاقم واختيار المشاركين (${members.length})</h4>
+            <form id="voy-crew-link-form" class="actions-row" style="margin-bottom:8px;flex-wrap:wrap">
+              <input name="link" type="text" value="${esc(v.crew_list_link || "")}" placeholder="مسار أو رابط ملف كشف الطاقم..." style="flex:1;min-width:200px" />
+              <button type="submit" class="btn btn-sm btn-secondary">حفظ رابط الكشف</button>
+            </form>
+            <form id="voy-members-form" class="form-stack">
+              <div class="chip-list">
+                ${(crewLookup.rows || []).map((p) => `<label class="chip-check"><input type="checkbox" name="pid" value="${p.id}" ${memberIds.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">لا يوجد أفراد في قائمة طاقم الطلعات</span>`}
+              </div>
+              <div class="actions-row" style="justify-content:flex-end">
+                <button type="submit" class="btn btn-sm btn-primary">حفظ المشاركين</button>
+              </div>
+            </form>
+          </div>
+        ` : `
+          <div class="detail-section">
+            <h4>المشاركون (${members.length})</h4>
+            <div class="muted" style="font-size:12px">${members.map((m) => esc(m.name || m.label)).join("، ") || "—"}</div>
+          </div>
+        `}
+
+        <div class="detail-section">
+          <h4>تقرير نجاح الطلعة</h4>
+          ${repRec ? `
+            <div class="att-item">
+              <button type="button" class="btn btn-ghost btn-sm voy-jump-rec" data-kind="correspondence" data-id="${repRec.record_id || repRec.id}">
+                📄 <strong>${esc(repRec.number || "")}</strong> — ${esc(repRec.title || "")}
+              </button>
+              ${canEdit ? `<button type="button" id="btn-voy-clear-rep" class="btn btn-sm btn-danger-outline">إزالة</button>` : ""}
+            </div>
+          ` : `<div class="muted" style="font-size:12px">لم يُربط تقرير نجاح بعد.</div>`}
+          ${canEdit ? `
+            <div class="actions-row" style="margin-top:6px;flex-wrap:wrap">
+              <input id="voy-rep-q" type="search" placeholder="ابحث برقم أو عنوان مكاتبة تقرير النجاح..." style="flex:1;min-width:180px" />
+              <button type="button" id="btn-voy-rep-search" class="btn btn-sm btn-primary">بحث وربط</button>
+            </div>
+            <div id="voy-rep-results" class="form-stack"></div>
+          ` : ""}
+        </div>
+
+        <div class="detail-section">
+          <h4>السجلات المرتبطة بالطلعة (${linkedRecs.length})</h4>
+          <div class="form-stack">
+            ${linkedRecs.length ? linkedRecs.map((lr) => `
+              <div class="att-item">
+                <button type="button" class="btn btn-ghost btn-sm voy-jump-rec" data-kind="${esc(lr.kind || "correspondence")}" data-id="${lr.record_id}">
+                  🔗 <strong>${esc(lr.number || `#${lr.record_id}`)}</strong> — ${esc(lr.title || "")}
+                </button>
+                ${canEdit ? `<button type="button" class="btn btn-sm btn-danger-outline voy-unlink-btn" data-kind="${esc(lr.kind || "correspondence")}" data-id="${lr.record_id}">فك الربط</button>` : ""}
+              </div>
+            `).join("") : `<div class="muted" style="font-size:12px">لا توجد سجلات مرتبطة.</div>`}
+            ${canEdit ? `
+              <div class="actions-row" style="margin-top:6px;flex-wrap:wrap">
+                <select id="voy-link-kind" class="select-sm"><option value="correspondence">مكاتبة</option><option value="signal">إشارة</option></select>
+                <input id="voy-link-q" type="search" placeholder="ابحث برقم أو عنوان سجل لربطه..." style="flex:1;min-width:160px" />
+                <button type="button" id="btn-voy-link-search" class="btn btn-sm btn-secondary">بحث للربط</button>
+              </div>
+              <div id="voy-link-results" class="form-stack"></div>
+            ` : ""}
+          </div>
+        </div>
+      </div>
+    `);
+
+    const editBtn = $("#btn-voy-edit", modal);
+    if (editBtn) editBtn.addEventListener("click", () => openVoyageForm(vid, () => { onRefresh(); reloadThis(); }));
+
+    $$(".voy-jump-rec", modal).forEach((b) => b.addEventListener("click", () => openRecordDetails(b.dataset.kind, Number(b.dataset.id), reloadThis)));
+
+    const seaForm = $("#voy-sea-form", modal);
+    if (seaForm) {
+      seaForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        try {
+          await api(`/api/voyages/${vid}/sea-data`, {
+            method: "PUT",
+            body: { sea_hours: fd.get("sea_hours") || null, nautical_miles: fd.get("nautical_miles") || null },
+          });
+          toast("تم حفظ بيانات الإبحار.", "success");
+          onRefresh();
+          reloadThis();
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }
+
+    const clForm = $("#voy-crew-link-form", modal);
+    if (clForm) {
+      clForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        try {
+          await api(`/api/voyages/${vid}/crew-list`, { method: "PUT", body: { link: new FormData(e.target).get("link") || "" } });
+          toast("تم تحديث رابط كشف الطاقم.", "success");
+          onRefresh();
+          reloadThis();
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }
+
+    const memForm = $("#voy-members-form", modal);
+    if (memForm) {
+      memForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const pids = new FormData(e.target).getAll("pid").map(Number).filter(Boolean);
+        try {
+          await api(`/api/voyages/${vid}/members`, { method: "PUT", body: { person_ids: pids } });
+          toast("تم حفظ طاقم الطلعة.", "success");
+          onRefresh();
+          reloadThis();
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }
+
+    const clearRepBtn = $("#btn-voy-clear-rep", modal);
+    if (clearRepBtn) {
+      clearRepBtn.addEventListener("click", async () => {
+        try {
+          await api(`/api/voyages/${vid}/report`, { method: "PUT", body: { record_id: null } });
+          toast("تمت إزالة تقرير النجاح.", "success");
+          onRefresh();
+          reloadThis();
+        } catch (ex) { toast(ex.message, "error"); }
+      });
+    }
+
+    const repSearchBtn = $("#btn-voy-rep-search", modal);
+    if (repSearchBtn) {
+      repSearchBtn.addEventListener("click", async () => {
+        const q = $("#voy-rep-q", modal).value.trim();
+        if (!q) return;
+        const found = await api(`/api/records/correspondence?text=${encodeURIComponent(q)}&limit=10`);
+        const box = $("#voy-rep-results", modal);
+        box.innerHTML = (found.rows || []).length ? found.rows.map((c) => `
+          <div class="att-item">
+            <span><strong>${esc(c.type)} ${esc(c.number)}</strong> — ${esc(c.title)}</span>
+            <button type="button" class="btn btn-sm btn-primary set-voy-rep" data-id="${c.id}">تعيين كتقرير</button>
+          </div>
+        `).join("") : `<div class="muted" style="font-size:12px">لا توجد نتائج.</div>`;
+        $$(".set-voy-rep", box).forEach((lb) => lb.addEventListener("click", async () => {
+          try {
+            await api(`/api/voyages/${vid}/report`, { method: "PUT", body: { record_id: Number(lb.dataset.id) } });
+            toast("تم ربط تقرير نجاح الطلعة.", "success");
+            onRefresh();
+            reloadThis();
+          } catch (ex) { toast(ex.message, "error"); }
+        }));
+      });
+    }
+
+    $$(".voy-unlink-btn", modal).forEach((b) => b.addEventListener("click", async () => {
+      try {
+        await api(`/api/voyages/${vid}/links?kind=${encodeURIComponent(b.dataset.kind)}&record_id=${b.dataset.id}`, { method: "DELETE" });
+        toast("تم فك الربط.", "success");
+        onRefresh();
+        reloadThis();
+      } catch (ex) { toast(ex.message, "error"); }
+    }));
+
+    const linkSearchBtn = $("#btn-voy-link-search", modal);
+    if (linkSearchBtn) {
+      linkSearchBtn.addEventListener("click", async () => {
+        const k = $("#voy-link-kind", modal).value;
+        const q = $("#voy-link-q", modal).value.trim();
+        if (!q) return;
+        const found = await api(`/api/records/${k}?text=${encodeURIComponent(q)}&limit=10`);
+        const box = $("#voy-link-results", modal);
+        box.innerHTML = (found.rows || []).length ? found.rows.map((c) => `
+          <div class="att-item">
+            <span><strong>${esc(c.type)} ${esc(c.number)}</strong> — ${esc(c.title)}</span>
+            <button type="button" class="btn btn-sm btn-primary do-voy-link" data-id="${c.id}">+ ربط</button>
+          </div>
+        `).join("") : `<div class="muted" style="font-size:12px">لا توجد نتائج.</div>`;
+        $$(".do-voy-link", box).forEach((lb) => lb.addEventListener("click", async () => {
+          try {
+            await api(`/api/voyages/${vid}/links`, { method: "POST", body: { kind: k, record_id: Number(lb.dataset.id) } });
+            toast("تم ربط السجل بالطلعة.", "success");
+            onRefresh();
+            reloadThis();
+          } catch (ex) { toast(ex.message, "error"); }
+        }));
+      });
+    }
+  }
+
+  async function openVoyageForm(vid, onSaved) {
+    const [cats, existing] = await Promise.all([
+      api("/api/lookups/voyage_category?active_only=true"),
+      vid ? api(`/api/voyages/${vid}`) : Promise.resolve(null),
+    ]);
+    const v = existing || {};
+    const fmtDtLocal = (s) => (s ? String(s).replace(" ", "T").slice(0, 16) : "");
+    openModal(vid ? "تعديل طلعة إبحار" : "إضافة طلعة إبحار", `
       <form id="voyage-form" class="form-stack">
         <div class="form-grid">
-          <label class="field"><span>اسم الطلعة</span><input name="name" required /></label>
+          <label class="field"><span>اسم الطلعة</span><input name="name" required value="${esc(v.name || "")}" /></label>
           <label class="field"><span>البند</span>
             <select name="category_id" required>
               <option value="">— اختر بنداً —</option>
-              ${(cats.rows || []).map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}
+              ${(cats.rows || []).map((c) => `<option value="${c.id}" ${v.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
             </select>
           </label>
-          <label class="field"><span>البداية</span><input name="start_at" type="datetime-local" required /></label>
-          <label class="field"><span>النهاية</span><input name="end_at" type="datetime-local" required /></label>
-          <label class="field"><span>ساعات الإبحار</span><input name="sea_hours" type="number" step="0.1" min="0" /></label>
-          <label class="field"><span>الأميال البحرية</span><input name="nautical_miles" type="number" step="0.1" min="0" /></label>
+          <label class="field"><span>رقم البند (اختياري)</span><input name="item_number" value="${esc(v.item_number || "")}" /></label>
+          <label class="field"><span>البداية</span><input name="start_at" type="datetime-local" required value="${esc(fmtDtLocal(v.start_at))}" /></label>
+          <label class="field"><span>النهاية</span><input name="end_at" type="datetime-local" required value="${esc(fmtDtLocal(v.end_at))}" /></label>
+          <label class="field"><span>ساعات الإبحار</span><input name="sea_hours" type="number" step="0.1" min="0" value="${esc(v.sea_hours ?? "")}" /></label>
+          <label class="field"><span>الأميال البحرية</span><input name="nautical_miles" type="number" step="0.1" min="0" value="${esc(v.nautical_miles ?? "")}" /></label>
         </div>
-        <label class="field"><span>الموضوع</span><input name="topic" required /></label>
-        <label class="field"><span>ملاحظات</span><textarea name="notes"></textarea></label>
-        <button class="btn btn-primary" type="submit">حفظ الطلعة</button>
+        <label class="field"><span>الموضوع</span><input name="topic" required value="${esc(v.topic || "")}" /></label>
+        <label class="field"><span>ملاحظات</span><textarea name="notes">${esc(v.notes || "")}</textarea></label>
+        <div class="actions-row" style="justify-content:flex-end">
+          <button type="button" id="btn-voyf-cancel" class="btn btn-ghost">إلغاء</button>
+          <button class="btn btn-primary" type="submit">حفظ الطلعة</button>
+        </div>
       </form>
     `);
+    $("#btn-voyf-cancel", modal).addEventListener("click", closeModal);
     $("#voyage-form", modal).addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       try {
-        await api("/api/voyages", {
-          method: "POST",
+        await api(vid ? `/api/voyages/${vid}` : "/api/voyages", {
+          method: vid ? "PUT" : "POST",
           body: {
             name: fd.get("name"),
             topic: fd.get("topic"),
+            item_number: fd.get("item_number") || "",
             category_id: Number(fd.get("category_id")),
             start_at: fd.get("start_at"),
             end_at: fd.get("end_at"),
@@ -1973,7 +2696,7 @@
             notes: fd.get("notes"),
           },
         });
-        toast("تمت إضافة الطلعة.", "success");
+        toast(vid ? "تم تحديث الطلعة." : "تمت إضافة الطلعة.", "success");
         closeModal();
         onSaved();
       } catch (ex) { toast(ex.message, "error"); }
