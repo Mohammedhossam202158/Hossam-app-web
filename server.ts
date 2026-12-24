@@ -445,38 +445,53 @@ app.post('/api/notifications/read-all', (req, res) => {
 });
 
 // ---------------------------------------------------------------- Records
+function parseRecordFilters(q: Record<string, unknown>) {
+  const num = (v: unknown) => (v !== undefined && v !== '' && !Number.isNaN(Number(v)) ? Number(v) : undefined);
+  const bool = (v: unknown): boolean | null => {
+    if (v === undefined || v === null || v === '') return null;
+    const s = String(v).trim().toLowerCase();
+    if (s === 'true' || s === '1' || s === 'yes') return true;
+    if (s === 'false' || s === '0' || s === 'no') return false;
+    return null;
+  };
+  return {
+    text: String(q.text || ''),
+    ctype: String(q.ctype || ''),
+    status: String(q.status || ''),
+    seen: String(q.seen || ''),
+    overdue: q.overdue === 'true' || q.overdue === '1',
+    favorites_only: q.favorites_only === 'true' || q.favorites_only === '1',
+    origin_entity_id: num(q.origin_entity_id),
+    recipient_entity_id: num(q.recipient_entity_id),
+    intended_entity_id: num(q.intended_entity_id),
+    directed_entity_id: num(q.directed_entity_id),
+    branch_id: num(q.branch_id),
+    department_id: num(q.department_id),
+    person_id: num(q.person_id),
+    position_id: num(q.position_id),
+    is_copy: bool(q.is_copy),
+    response_required: bool(q.response_required),
+    response_status: String(q.response_status || ''),
+    presentation_state: String(q.presentation_state || ''),
+    date_from: q.date_from ? String(q.date_from) : undefined,
+    date_to: q.date_to ? String(q.date_to) : undefined,
+    sort: String(q.sort || 'date_desc'),
+    limit: Number(q.limit || 100),
+    offset: Number(q.offset || 0),
+  };
+}
+
 app.get('/api/records/:kind', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'view');
   const kind = parseKind(req.params.kind);
-  res.json(
-    store.listRecords(me, kind, {
-      text: String(req.query.text || ''),
-      ctype: String(req.query.ctype || ''),
-      status: String(req.query.status || ''),
-      seen: String(req.query.seen || ''),
-      overdue: req.query.overdue === 'true' || req.query.overdue === '1',
-      favorites_only: req.query.favorites_only === 'true' || req.query.favorites_only === '1',
-      date_from: req.query.date_from ? String(req.query.date_from) : undefined,
-      date_to: req.query.date_to ? String(req.query.date_to) : undefined,
-      sort: String(req.query.sort || 'date_desc'),
-      limit: Number(req.query.limit || 100),
-      offset: Number(req.query.offset || 0),
-    })
-  );
+  res.json(store.listRecords(me, kind, parseRecordFilters(req.query as Record<string, unknown>)));
 });
 
 app.get('/api/records/:kind/export-excel', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'export');
   const kind = parseKind(req.params.kind);
   const listed = store.listRecords(me, kind, {
-    text: String(req.query.text || ''),
-    ctype: String(req.query.ctype || ''),
-    status: String(req.query.status || ''),
-    seen: String(req.query.seen || ''),
-    overdue: req.query.overdue === 'true' || req.query.overdue === '1',
-    favorites_only: req.query.favorites_only === 'true' || req.query.favorites_only === '1',
-    date_from: req.query.date_from ? String(req.query.date_from) : undefined,
-    date_to: req.query.date_to ? String(req.query.date_to) : undefined,
+    ...parseRecordFilters(req.query as Record<string, unknown>),
     limit: 10000,
     offset: 0,
   });
@@ -485,6 +500,20 @@ app.get('/api/records/:kind/export-excel', (req, res) => {
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
   res.send(buf);
+});
+
+app.get('/api/records/:kind/check-duplicate', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'view');
+  const kind = parseKind(req.params.kind);
+  const ctype = String(req.query.ctype || 'وارد');
+  const number = String(req.query.number || '').trim();
+  const excludeId = req.query.exclude_id ? Number(req.query.exclude_id) : null;
+  const recDate = req.query.date ? String(req.query.date) : null;
+  const partyId = req.query.party_id ? Number(req.query.party_id) : null;
+  const title = String(req.query.title || '');
+  res.json({
+    duplicates: store.findDuplicates(me, kind, ctype, number, excludeId, recDate, partyId, title),
+  });
 });
 
 function excelFromRows(rows: Record<string, unknown>[], sheetName = 'Sheet1'): Buffer {
@@ -551,15 +580,38 @@ app.get('/api/records/:kind/:cid', (req, res) => {
   const rec = store.data.records.find((r) => r.kind === kind && r.id === cid && !r.is_deleted);
   if (!rec) throw new AppError('السجل غير موجود.', 404);
   const allPres = store.data.presentations.filter((p) => p.kind === kind && p.record_id === cid);
+  const buildSel = (list: typeof allPres) => {
+    const sel: Record<string, number[]> = { branch: [], department: [], person: [], position: [] };
+    for (const p of list) {
+      if (p.target_type in sel && p.target_id && !sel[p.target_type].includes(p.target_id)) {
+        sel[p.target_type].push(p.target_id);
+      }
+    }
+    return sel;
+  };
+  const presList = allPres.filter((p) => p.purpose !== 'response');
+  const respList = allPres.filter((p) => p.purpose === 'response');
+  const dists = store.data.distributions.filter((d) => d.kind === kind && d.record_id === cid);
+  const review = dists.length
+    ? {
+        total: dists.length,
+        confirmed: dists.filter((d) => Boolean(d.confirmed_at)).length,
+        opened: dists.filter((d) => Boolean(d.opened_at) && !d.confirmed_at).length,
+        pending: dists.filter((d) => !d.confirmed_at).length,
+      }
+    : null;
   res.json({
     ...store.recordDict(rec, me),
     entity_ids: {
       directed: rec.directed_entity_ids || [],
       recipient: rec.recipient_entity_ids || (rec.recipient_entity_id ? [rec.recipient_entity_id] : []),
     },
-    presentations: allPres.filter((p) => p.purpose !== 'response'),
-    resp_tasks: allPres.filter((p) => p.purpose === 'response'),
+    presentations: presList,
+    resp_tasks: respList,
+    task_selection_present: buildSel(presList),
+    task_selection_response: buildSel(respList),
     related: relatedRecordsFor(kind, cid),
+    review,
   });
 });
 

@@ -2,7 +2,7 @@
 
 > **آخر تحديث:** 2026-12-24  
 > **الفرع النشط:** `main` (`https://github.com/Mohammedhossam202158/Hossam-app-web`)  
-> **آخر Commit قبل هذا التحديث:** `93be9f7`
+> **آخر Commit قبل هذا التحديث:** `11caad8`
 
 ---
 
@@ -47,25 +47,29 @@
    - إصلاح تسمية المرفق في نموذج إضافة السجل (`web/static/app.js`) لتوضيح أنه مطلوب عند الإنشاء واختياري عند التعديل فقط.
    - عزل اتجاه مسارات الملفات (`dir="ltr"`) في صفحة النسخ الاحتياطي (`web/static/app.js`) لمنع تشوّه المسار في واجهة RTL.
    - ضبط عرض حقل البحث في شريط الفلاتر (`web/static/styles.css`) لمنع نزول زر `مسح` لسطر منفرد على شاشات 1280px.
-8. **تجهيز بناء نسخة الإنتاج المحمولة EXE (Step 4)**:
+8. **تجهيز بناء نسخة الإنتاج المحمولة EXE (Step 4)** (`11caad8`):
    - تحديث `build_exe.bat` لمزامنة `requirements.txt` تلقائياً (`requirements.installed.txt`) وتضمين `--collect-all cryptography` و`--hidden-import app.crypto_utils` لضمان عمل النسخ الاحتياطي المشفر `.csbak` داخل الـ EXE.
    - تحديث `CorrespondenceSystem.spec` بنفس الإعدادات (`collect_all('cryptography')`).
    - إضافة اختبار حماية تلقائي (`test_exe_packaging_includes_cryptography_and_req_sync`) في `tests/test_desktop_gc_stability.py`.
+9. **الموجة 1 من خطة التطابق الكامل (المكاتبات والإشارات)**:
+   - إضافة `GET /api/records/{kind}/check-duplicate` في `web/server.py` و`server.ts` + `store.ts` (تطابق API: 94/94 مسار `/api/*`).
+   - دعم `code`، `review` (تأكيد الاطلاع n/m)، `task_selection_present`/`response`، وفلتر `response_required` و`directed_entity_id` في كلا الخادمين.
+   - استكمال `openRecordForm` في `web/static/app.js` بمهام العرض والرد (`pres_*` / `resp_*`)، الأقسام في التوزيعة (`target_department`)، الكود، تنبيه التكرار التلقائي، منع التاريخ المستقبلي (`max=today`)، سطر تأكيد الاطلاع، وزر `+ إضافة طلعة إبحار جديدة` في تفاصيل السجل، بالإضافة للفتح بالضغط المزدوج (`openRecordAttachments` / `RecordFilesDialog`) على صفوف الجدول.
 
 ---
 
 ## 3. حالة الاختبارات الحالية
 - `node --check web/static/app.js` ✅
 - `npm run lint` (`tsc --noEmit`) ✅
-- تطابق مسارات API بين `web/server.py` و `server.ts`: **94 / 94** ✅
+- تطابق مسارات API بين `web/server.py` و `server.ts`: **94 / 94** (`Diff: 0`) ✅
 - اختبارات Python الأساسية (`test_web_localhost`, `test_security_hardening`, `test_phase9_notifications_backup`, `test_phase10_tables_ordering`, `test_desktop_gc_stability`): **38 / 38 ناجحة** ✅
 - اختبارات الديسكتوب المحدّثة (`test_view_as_account`, `test_topbar_design`, `test_phase8_review`, `test_phase7_collect`, `test_p1_distribution_auto`): **ناجحة بالكامل** ✅
 
 ---
 
 ## 4. الخطوة التالية (المرحلة القادمة)
-- تشغيل `update_and_run_desktop.bat` أو `build_exe.bat` على جهاز الويندوز لإنتاج النسخة المحمولة `dist\CorrespondenceSystem\CorrespondenceSystem.exe` عند الرغبة.
-- تنفيذ أي ميزات أو تحسينات جديدة يطلبها المستخدم في المستقبل.
+- **الموجة 2:** مركز المتابعة (تصدير Excel + `ViewAsBanner` وتعطيل التصدير/التقرير أثناء العرض + توحيد تبويب التوزيعات الإلكترونية + الضغط المزدوج على البطاقات).
+- ثم **الموجات 3–6:** الزيارات/الطلعات/القوائم/النسخ ← التطابق الأمني الكامل في `server.ts` ← الطباعة (`@media print`) وتنبيه الخمول والتحديث التلقائي ← الفحص الحي النهائي.
 
 ---
 

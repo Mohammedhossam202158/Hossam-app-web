@@ -6,7 +6,7 @@
       text: "", ctype: "", status: "", seen: "", overdue: false, favorites_only: false,
       origin_entity_id: "", recipient_entity_id: "", intended_entity_id: "",
       branch_id: "", department_id: "", person_id: "", position_id: "",
-      is_copy: "", response_status: "", presentation_state: "", has_attachments: "", has_links: "",
+      is_copy: "", response_required: "", response_status: "", presentation_state: "", has_attachments: "", has_links: "",
       date_from: "", date_to: "", sort: "date_desc", showAdvanced: false,
     };
   }
@@ -1127,6 +1127,7 @@
     if (f.person_id) params.set("person_id", f.person_id);
     if (f.position_id) params.set("position_id", f.position_id);
     if (f.is_copy) params.set("is_copy", f.is_copy);
+    if (f.response_required) params.set("response_required", f.response_required);
     if (f.response_status) params.set("response_status", f.response_status);
     if (f.presentation_state) params.set("presentation_state", f.presentation_state);
     if (f.has_attachments) params.set("has_attachments", f.has_attachments);
@@ -1135,6 +1136,57 @@
     if (f.date_to) params.set("date_to", f.date_to);
     if (f.sort) params.set("sort", f.sort);
     return params;
+  }
+
+  async function openRecordAttachments(kind, cid) {
+    try {
+      const r = await api(`/api/records/${kind}/${cid}`);
+      const items = (r.attachments || []).map((a) => ({
+        id: a.id,
+        label: `${r.type === "صادر" ? "مرفق الصادر" : "مرفق الوارد"} — رقم ${r.number || cid}: ${a.file_name || a.display_path}`,
+        is_url: a.is_url,
+        display_path: a.display_path,
+        url: a.is_url ? a.display_path : authedUrl(`/api/attachments/${kind}/${a.id}/file`),
+      }));
+      // Also include reply outgoing attachments if linked in resp_tasks
+      const replyIds = Array.from(new Set((r.resp_tasks || []).map((t) => t.reply_id).filter(Boolean)));
+      for (const rid of replyIds) {
+        try {
+          const rep = await api(`/api/records/${kind}/${rid}`);
+          for (const a of rep.attachments || []) {
+            items.push({
+              id: a.id,
+              label: `مرفق الصادر (الرد) — رقم ${rep.number || rid}: ${a.file_name || a.display_path}`,
+              is_url: a.is_url,
+              display_path: a.display_path,
+              url: a.is_url ? a.display_path : authedUrl(`/api/attachments/${kind}/${a.id}/file`),
+            });
+          }
+        } catch {}
+      }
+      if (!items.length) {
+        toast("لا توجد مرفقات لهذا السجل.", "warning");
+        return;
+      }
+      if (items.length === 1) {
+        window.open(items[0].url, "_blank", "noopener");
+        return;
+      }
+      openModal(`مرفقات السجل رقم ${r.number || cid}`, `
+        <div class="form-stack">
+          <div class="muted" style="font-size:12px">اختر المرفق الذي تريد فتحه:</div>
+          ${items.map((it) => `
+            <a class="btn btn-secondary" style="justify-content:flex-start;text-align:right" href="${esc(it.url)}" target="_blank" rel="noopener">📎 ${esc(it.label)}</a>
+          `).join("")}
+          <div class="actions-row" style="justify-content:flex-end;margin-top:8px">
+            <button type="button" id="btn-close-files-dlg" class="btn btn-ghost">إغلاق</button>
+          </div>
+        </div>
+      `);
+      $("#btn-close-files-dlg", modal)?.addEventListener("click", closeModal);
+    } catch (ex) {
+      toast(ex.message, "error");
+    }
   }
 
   async function loadRecordLookups() {
@@ -1406,6 +1458,13 @@
               <option value="missing_deadline" ${f.response_status === "missing_deadline" ? "selected" : ""}>بدون موعد رد</option>
             </select>
           </label>
+          <label class="field"><span>تحتاج رد</span>
+            <select name="response_required">
+              <option value="">الكل</option>
+              <option value="true" ${f.response_required === "true" ? "selected" : ""}>تحتاج رد</option>
+              <option value="false" ${f.response_required === "false" ? "selected" : ""}>لا تحتاج رد</option>
+            </select>
+          </label>
           <label class="field"><span>حالة العرض</span>
             <select name="presentation_state">
               <option value="">الكل</option>
@@ -1485,7 +1544,7 @@
                   ${can("delete") ? `<button class="btn btn-sm btn-danger-outline del-rec-btn" data-id="${r.id}">حذف</button>` : ""}
                 </div>`,
               };
-              return `<tr>${canSeen ? `<td><input type="checkbox" class="rec-row-chk" value="${r.id}" /></td>` : ""}${visibleCols.map((k) => `<td>${cells[k]}</td>`).join("")}</tr>`;
+              return `<tr class="rec-data-row" data-rec-id="${r.id}" title="اضغط مرتين لفتح المرفق">${canSeen ? `<td><input type="checkbox" class="rec-row-chk" value="${r.id}" /></td>` : ""}${visibleCols.map((k) => `<td>${cells[k]}</td>`).join("")}</tr>`;
             }).join("") : `<tr><td colspan="${visibleCols.length + (canSeen ? 1 : 0)}" class="empty-cell">
               <div style="margin-bottom:8px">لا توجد سجلات مطابقة.</div>
               <div class="actions-row" style="justify-content:center;flex-wrap:wrap">
@@ -1587,6 +1646,7 @@
       f.person_id = String(fd.get("person_id") || "");
       f.position_id = String(fd.get("position_id") || "");
       f.is_copy = String(fd.get("is_copy") || "");
+      f.response_required = String(fd.get("response_required") || "");
       f.response_status = String(fd.get("response_status") || "");
       f.presentation_state = String(fd.get("presentation_state") || "");
       f.has_attachments = String(fd.get("has_attachments") || "");
@@ -1600,6 +1660,11 @@
     });
     const addBtn = $("#btn-add-rec", root);
     if (addBtn) addBtn.addEventListener("click", () => openRecordForm(kind, null, () => renderRecords(root, kind)));
+
+    $$(".rec-data-row", root).forEach((tr) => tr.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button, a, input, select, label")) return;
+      openRecordAttachments(kind, Number(tr.dataset.recId));
+    }));
 
     $$(".fav-btn", root).forEach((b) => b.addEventListener("click", async () => {
       await api(`/api/records/${kind}/${b.dataset.id}/favorite`, { method: "POST" });
@@ -1880,13 +1945,16 @@
                 ${canEdit ? `<button type="button" class="btn btn-sm btn-danger-outline rec-unlink-voyage" data-id="${v.id}">فك الربط</button>` : ""}
               </div>
             `).join("") : `<div class="muted" style="font-size:12px">لا توجد طلعات إبحار مرتبطة.</div>`}
-            ${canEdit && (allVoyages.rows || []).length ? `
+            ${canEdit ? `
               <div class="actions-row" style="margin-top:6px;flex-wrap:wrap">
-                <select id="rec-link-voyage-id" class="select-sm" style="flex:1;min-width:180px">
-                  <option value="">— اختر طلعة إبحار لربطها —</option>
-                  ${(allVoyages.rows || []).map((v) => `<option value="${v.id}">${esc(v.name)} — ${esc(v.topic || "")} (${esc((v.start_at || "").slice(0, 10))})</option>`).join("")}
-                </select>
-                <button type="button" id="btn-rec-link-voyage" class="btn btn-sm btn-secondary">+ ربط بطلعة</button>
+                ${(allVoyages.rows || []).length ? `
+                  <select id="rec-link-voyage-id" class="select-sm" style="flex:1;min-width:180px">
+                    <option value="">— اختر طلعة إبحار لربطها —</option>
+                    ${(allVoyages.rows || []).map((v) => `<option value="${v.id}">${esc(v.name)} — ${esc(v.topic || "")} (${esc((v.start_at || "").slice(0, 10))})</option>`).join("")}
+                  </select>
+                  <button type="button" id="btn-rec-link-voyage" class="btn btn-sm btn-secondary">+ ربط بطلعة</button>
+                ` : ""}
+                <button type="button" id="btn-rec-new-voyage" class="btn btn-sm btn-primary">+ إضافة طلعة إبحار جديدة</button>
               </div>
             ` : ""}
           </div>
@@ -2139,6 +2207,9 @@
         reloadThis();
       } catch (ex) { toast(ex.message, "error"); }
     });
+    $("#btn-rec-new-voyage", modal)?.addEventListener("click", () => {
+      openVoyageForm(null, reloadThis);
+    });
   }
 
   async function openRecordForm(kind, cid, onSaved) {
@@ -2146,19 +2217,44 @@
       loadRecordLookups(),
       cid ? api(`/api/records/${kind}/${cid}`) : Promise.resolve(null),
     ]);
-    const r = existing || { type: "وارد", status: "قيد المتابعة", correspondence_date: new Date().toISOString().slice(0, 10) };
+    const today = new Date().toISOString().slice(0, 10);
+    const r = existing || { type: "وارد", status: "قيد المتابعة", correspondence_date: today };
+    const maxDate = r.correspondence_date && r.correspondence_date > today ? r.correspondence_date : today;
+    const maxRecv = r.received_at && r.received_at > today ? r.received_at : today;
     const stagedLinks = [];
-    const curTargets = r.target_ids || { branch: [], person: [], position: [] };
+    const curTargets = r.target_ids || { branch: [], department: [], person: [], position: [] };
     const selBranches = new Set(curTargets.branch || []);
+    const selDepts = new Set(curTargets.department || []);
     const selPersons = new Set(curTargets.person || []);
     const selPositions = new Set(curTargets.position || []);
+    const curPres = r.task_selection_present || { branch: [], department: [], person: [], position: [] };
+    const selPresB = new Set(curPres.branch || []);
+    const selPresD = new Set(curPres.department || []);
+    const selPresP = new Set(curPres.person || []);
+    const selPresPos = new Set(curPres.position || []);
+    const hasPresSel = selPresB.size + selPresD.size + selPresP.size + selPresPos.size > 0;
+    const curResp = r.task_selection_response || { branch: [], department: [], person: [], position: [] };
+    const selRespB = new Set(curResp.branch || []);
+    const selRespD = new Set(curResp.department || []);
+    const selRespP = new Set(curResp.person || []);
+    const selRespPos = new Set(curResp.position || []);
+    const hasRespSel = selRespB.size + selRespD.size + selRespP.size + selRespPos.size > 0;
     const entIds = r.entity_ids || {};
     const selDirected = new Set(entIds.directed || (r.directed_entity_id ? [r.directed_entity_id] : []));
     const selRecipients = new Set(entIds.recipient || (r.recipient_entity_id ? [r.recipient_entity_id] : []));
     const canQuickAdd = can("manage_lists") || can("create");
+    const rev = r.review && r.review.total > 0 ? r.review : null;
 
     openModal(cid ? "تعديل سجل" : `إضافة ${kind === "signal" ? "إشارة" : "مكاتبة"} جديدة`, `
       <form id="rec-edit-form" class="form-stack">
+        ${rev ? `
+          <div style="display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;background:var(--surface-alt);border:1px solid var(--border);font-size:13px">
+            <strong>📬 تأكيد الاطلاع:</strong>
+            <span class="badge ${rev.confirmed >= rev.total ? "badge-success" : "badge-danger"}">${rev.confirmed} / ${rev.total}</span>
+            ${rev.pending ? `<span class="muted">متبقي ${rev.pending} لم يؤكد الاطلاع</span>` : `<span class="muted">أكد الجميع الاطلاع</span>`}
+          </div>
+        ` : ""}
+        <div id="rf-dup-warn" class="hidden" style="padding:8px 12px;border-radius:8px;background:#fff7ed;border:1px solid #f59e0b;color:#92400e;font-size:12px"></div>
         <div class="form-grid">
           <label class="field">
             <span>النوع</span>
@@ -2169,11 +2265,15 @@
           </label>
           <label class="field">
             <span>الرقم</span>
-            <input name="number" required value="${esc(r.number || "")}" />
+            <input name="number" id="rf-number" required value="${esc(r.number || "")}" />
+          </label>
+          <label class="field">
+            <span>الكود (اختياري)</span>
+            <input name="code" value="${esc(r.code || "")}" placeholder="مثال: كود السجل" />
           </label>
           <label class="field">
             <span>التاريخ</span>
-            <input name="correspondence_date" type="date" required value="${esc(r.correspondence_date || "")}" />
+            <input name="correspondence_date" id="rf-date" type="date" max="${maxDate}" required value="${esc(r.correspondence_date || "")}" />
           </label>
           <label class="field">
             <span>الحالة</span>
@@ -2184,7 +2284,7 @@
         </div>
         <label class="field">
           <span>العنوان / الموضوع</span>
-          <input name="title" required value="${esc(r.title || "")}" />
+          <input name="title" id="rf-title" required value="${esc(r.title || "")}" />
         </label>
         <div class="form-grid">
           <label class="field" id="rf-origin-wrap">
@@ -2209,7 +2309,7 @@
           </label>
           <label class="field">
             <span>تاريخ الاستلام (للوارد)</span>
-            <input name="received_at" type="date" value="${esc(r.received_at || "")}" />
+            <input name="received_at" type="date" max="${maxRecv}" value="${esc(r.received_at || "")}" />
           </label>
           <label class="field">
             <span>وقت الاستلام</span>
@@ -2242,24 +2342,48 @@
         <div class="detail-section">
           <h4>الرد والعرض والمواعيد النهائية</h4>
           <div class="form-grid">
-            <label class="check-field"><input type="checkbox" name="response_required" ${r.response_required ? "checked" : ""} /> يتطلب رد</label>
+            <label class="check-field"><input type="checkbox" name="response_required" id="rf-resp-req" ${r.response_required ? "checked" : ""} /> يتطلب رد</label>
             <label class="check-field"><input type="checkbox" name="response_immediate" ${r.response_immediate ? "checked" : ""} /> رد فوري</label>
             <label class="field"><span>موعد الرد</span><input type="date" name="response_deadline" value="${esc((r.response_deadline || "").slice(0, 10))}" /></label>
           </div>
-          <div class="form-grid" style="margin-top:8px">
-            <label class="check-field"><input type="checkbox" name="presentation_required" ${r.presentation_required ? "checked" : ""} /> يتطلب عرض</label>
+          <details id="rf-resp-targets-box" ${hasRespSel || r.response_required ? "open" : ""} style="margin-top:6px;padding:8px;border:1px dashed var(--border);border-radius:8px">
+            <summary style="cursor:pointer;font-size:12px;font-weight:700">تحديد المسؤولين عن الرد (الأفرع / الأقسام / الأشخاص / الأعمال الإضافية)</summary>
+            <div class="form-stack" style="margin-top:8px">
+              <div><div class="muted" style="font-size:11px">الأفرع:</div><div class="chip-list">${lks.branches.map((b) => `<label class="chip-check"><input type="checkbox" name="resp_branch" value="${b.id}" ${selRespB.has(b.id) ? "checked" : ""} /> ${esc(b.name)}</label>`).join("") || `<span class="muted">—</span>`}</div></div>
+              <div><div class="muted" style="font-size:11px">الأقسام:</div><div class="chip-list">${lks.departments.map((d) => `<label class="chip-check"><input type="checkbox" name="resp_department" value="${d.id}" ${selRespD.has(d.id) ? "checked" : ""} /> ${esc(d.name)}</label>`).join("") || `<span class="muted">—</span>`}</div></div>
+              <div><div class="muted" style="font-size:11px">الأشخاص:</div><div class="chip-list">${lks.persons.map((p) => `<label class="chip-check"><input type="checkbox" name="resp_person" value="${p.id}" ${selRespP.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">—</span>`}</div></div>
+              <div><div class="muted" style="font-size:11px">الأعمال الإضافية:</div><div class="chip-list">${lks.positions.map((p) => `<label class="chip-check"><input type="checkbox" name="resp_position" value="${p.id}" ${selRespPos.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">—</span>`}</div></div>
+            </div>
+          </details>
+          <div class="form-grid" style="margin-top:10px">
+            <label class="check-field"><input type="checkbox" name="presentation_required" id="rf-pres-req" ${r.presentation_required ? "checked" : ""} /> يتطلب عرض</label>
             <label class="check-field"><input type="checkbox" name="presentation_immediate" ${r.presentation_immediate ? "checked" : ""} /> عرض فوري</label>
             <label class="field"><span>موعد العرض</span><input type="date" name="presentation_deadline" value="${esc((r.presentation_deadline || "").slice(0, 10))}" /></label>
           </div>
+          <details id="rf-pres-targets-box" ${hasPresSel || r.presentation_required ? "open" : ""} style="margin-top:6px;padding:8px;border:1px dashed var(--border);border-radius:8px">
+            <summary style="cursor:pointer;font-size:12px;font-weight:700">تحديد من يُعرض عليه (الأفرع / الأقسام / الأشخاص / الأعمال الإضافية)</summary>
+            <div class="form-stack" style="margin-top:8px">
+              <div><div class="muted" style="font-size:11px">الأفرع:</div><div class="chip-list">${lks.branches.map((b) => `<label class="chip-check"><input type="checkbox" name="pres_branch" value="${b.id}" ${selPresB.has(b.id) ? "checked" : ""} /> ${esc(b.name)}</label>`).join("") || `<span class="muted">—</span>`}</div></div>
+              <div><div class="muted" style="font-size:11px">الأقسام:</div><div class="chip-list">${lks.departments.map((d) => `<label class="chip-check"><input type="checkbox" name="pres_department" value="${d.id}" ${selPresD.has(d.id) ? "checked" : ""} /> ${esc(d.name)}</label>`).join("") || `<span class="muted">—</span>`}</div></div>
+              <div><div class="muted" style="font-size:11px">الأشخاص:</div><div class="chip-list">${lks.persons.map((p) => `<label class="chip-check"><input type="checkbox" name="pres_person" value="${p.id}" ${selPresP.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">—</span>`}</div></div>
+              <div><div class="muted" style="font-size:11px">الأعمال الإضافية:</div><div class="chip-list">${lks.positions.map((p) => `<label class="chip-check"><input type="checkbox" name="pres_position" value="${p.id}" ${selPresPos.has(p.id) ? "checked" : ""} /> ${esc(p.name)}</label>`).join("") || `<span class="muted">—</span>`}</div></div>
+            </div>
+          </details>
         </div>
 
         <div class="detail-section">
-          <h4>التوزيع الإلكتروني (الأفرع / الأشخاص / الأعمال الإضافية)</h4>
+          <h4>التوزيع الإلكتروني (الأفرع / الأقسام / الأشخاص / الأعمال الإضافية)</h4>
           <div class="form-stack">
             <div>
               <div class="muted" style="font-size:12px;margin-bottom:4px">الأفرع:</div>
               <div class="chip-list">
                 ${lks.branches.map((b) => `<label class="chip-check"><input type="checkbox" name="target_branch" value="${b.id}" ${selBranches.has(b.id) ? "checked" : ""} /> ${esc(b.name)}</label>`).join("") || `<span class="muted">لا توجد أفرع</span>`}
+              </div>
+            </div>
+            <div>
+              <div class="muted" style="font-size:12px;margin-bottom:4px">الأقسام:</div>
+              <div class="chip-list">
+                ${lks.departments.map((d) => `<label class="chip-check"><input type="checkbox" name="target_department" value="${d.id}" ${selDepts.has(d.id) ? "checked" : ""} /> ${esc(d.name)}</label>`).join("") || `<span class="muted">لا توجد أقسام</span>`}
               </div>
             </div>
             <div>
@@ -2369,6 +2493,42 @@
       } catch (ex) { toast(ex.message, "error"); }
     });
 
+    $("#rf-resp-req", modal)?.addEventListener("change", (e) => {
+      if (e.target.checked) $("#rf-resp-targets-box", modal)?.setAttribute("open", "");
+    });
+    $("#rf-pres-req", modal)?.addEventListener("change", (e) => {
+      if (e.target.checked) $("#rf-pres-targets-box", modal)?.setAttribute("open", "");
+    });
+
+    const checkDup = async () => {
+      const numVal = ($("#rf-number", modal)?.value || "").trim();
+      const box = $("#rf-dup-warn", modal);
+      if (!box) return;
+      if (!numVal) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+      try {
+        const q = new URLSearchParams({
+          ctype: typeSel.value || "وارد",
+          number: numVal,
+        });
+        if (cid) q.set("exclude_id", String(cid));
+        const dVal = $("#rf-date", modal)?.value || "";
+        if (dVal) q.set("date", dVal);
+        const tVal = ($("#rf-title", modal)?.value || "").trim();
+        if (tVal) q.set("title", tVal);
+        const res = await api(`/api/records/${kind}/check-duplicate?${q.toString()}`);
+        const dups = res.duplicates || [];
+        if (dups.length) {
+          box.innerHTML = `<strong>⚠ تنبيه تكرار محتمل:</strong> يوجد ${dups.length} سجل مشابه (${dups.map((d) => `${esc(d.type)} رقم ${esc(d.number)}: ${esc(d.title)}`).join(" | ")}) — يمكنك المتابعة إن كان مقصوداً.`;
+          box.classList.remove("hidden");
+        } else {
+          box.classList.add("hidden");
+          box.innerHTML = "";
+        }
+      } catch {}
+    };
+    $("#rf-number", modal)?.addEventListener("blur", checkDup);
+    typeSel.addEventListener("change", checkDup);
+
     $("#btn-cancel-rec", modal).addEventListener("click", closeModal);
     $("#rec-file-upload", modal).addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
@@ -2397,13 +2557,29 @@
       const removedIds = fd.getAll("remove_att").map(Number).filter(Boolean);
       const targets = {
         branch: fd.getAll("target_branch").map(Number).filter(Boolean),
+        department: fd.getAll("target_department").map(Number).filter(Boolean),
         person: fd.getAll("target_person").map(Number).filter(Boolean),
         position: fd.getAll("target_position").map(Number).filter(Boolean),
+      };
+      const tasks = {
+        present: ctype === "وارد" ? {
+          branch: fd.getAll("pres_branch").map(Number).filter(Boolean),
+          department: fd.getAll("pres_department").map(Number).filter(Boolean),
+          person: fd.getAll("pres_person").map(Number).filter(Boolean),
+          position: fd.getAll("pres_position").map(Number).filter(Boolean),
+        } : { branch: [], department: [], person: [], position: [] },
+        response: {
+          branch: fd.getAll("resp_branch").map(Number).filter(Boolean),
+          department: fd.getAll("resp_department").map(Number).filter(Boolean),
+          person: fd.getAll("resp_person").map(Number).filter(Boolean),
+          position: fd.getAll("resp_position").map(Number).filter(Boolean),
+        },
       };
 
       const payload = {
         type: ctype,
         number: String(fd.get("number") || "").trim(),
+        code: String(fd.get("code") || "").trim(),
         title: String(fd.get("title") || "").trim(),
         correspondence_date: String(fd.get("correspondence_date") || ""),
         status: String(fd.get("status") || "قيد المتابعة"),
@@ -2423,6 +2599,7 @@
         presentation_immediate: fd.get("presentation_immediate") === "on",
         presentation_deadline: String(fd.get("presentation_deadline") || "") || null,
         targets,
+        tasks,
         new_links: newLinks,
         removed_ids: removedIds,
       };

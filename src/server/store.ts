@@ -152,6 +152,7 @@ export interface RecordItem {
   kind: RecordKind;
   type: 'وارد' | 'صادر';
   number: string;
+  code?: string;
   title: string;
   date: string | null;
   received_at: string | null;
@@ -594,6 +595,7 @@ class DataStore {
       id: rec.id,
       type: rec.type,
       number: rec.number,
+      code: rec.code || '',
       title: rec.title,
       date: rec.date,
       correspondence_date: rec.date,
@@ -673,6 +675,18 @@ class DataStore {
       seen?: string;
       overdue?: boolean;
       favorites_only?: boolean;
+      origin_entity_id?: number;
+      recipient_entity_id?: number;
+      intended_entity_id?: number;
+      directed_entity_id?: number;
+      branch_id?: number;
+      department_id?: number;
+      person_id?: number;
+      position_id?: number;
+      is_copy?: boolean | null;
+      response_required?: boolean | null;
+      response_status?: string;
+      presentation_state?: string;
       date_from?: string;
       date_to?: string;
       sort?: string;
@@ -698,16 +712,106 @@ class DataStore {
     if (filters.seen === 'unseen') rows = rows.filter((r) => !r.seen_by_co);
     if (filters.overdue) rows = rows.filter((r) => this.isRecordOverdue(r));
     if (filters.favorites_only) rows = rows.filter((r) => favIds.has(r.id));
+    if (filters.origin_entity_id) rows = rows.filter((r) => r.origin_entity_id === filters.origin_entity_id);
+    if (filters.recipient_entity_id) {
+      rows = rows.filter(
+        (r) =>
+          r.recipient_entity_id === filters.recipient_entity_id ||
+          (r.recipient_entity_ids || []).includes(filters.recipient_entity_id!)
+      );
+    }
+    const effDirected = filters.intended_entity_id || filters.directed_entity_id;
+    if (effDirected) {
+      rows = rows.filter(
+        (r) => r.intended_entity_id === effDirected || (r.directed_entity_ids || []).includes(effDirected)
+      );
+    }
+    if (filters.branch_id) {
+      rows = rows.filter(
+        (r) =>
+          (r.targets?.branch || []).includes(filters.branch_id!) ||
+          this.data.presentations.some(
+            (p) => p.kind === kind && p.record_id === r.id && p.target_type === 'branch' && p.target_id === filters.branch_id
+          )
+      );
+    }
+    if (filters.department_id) {
+      rows = rows.filter(
+        (r) =>
+          r.department_id === filters.department_id ||
+          (r.targets?.department || []).includes(filters.department_id!) ||
+          this.data.presentations.some(
+            (p) =>
+              p.kind === kind &&
+              p.record_id === r.id &&
+              p.target_type === 'department' &&
+              p.target_id === filters.department_id
+          )
+      );
+    }
+    if (filters.person_id) {
+      rows = rows.filter(
+        (r) =>
+          (r.targets?.person || []).includes(filters.person_id!) ||
+          this.data.presentations.some(
+            (p) => p.kind === kind && p.record_id === r.id && p.target_type === 'person' && p.target_id === filters.person_id
+          )
+      );
+    }
+    if (filters.position_id) {
+      rows = rows.filter(
+        (r) =>
+          (r.targets?.position || []).includes(filters.position_id!) ||
+          this.data.presentations.some(
+            (p) => p.kind === kind && p.record_id === r.id && p.target_type === 'position' && p.target_id === filters.position_id
+          )
+      );
+    }
+    if (filters.is_copy !== null && filters.is_copy !== undefined) {
+      rows = rows.filter((r) => Boolean(r.is_copy) === filters.is_copy);
+    }
+    if (filters.response_required !== null && filters.response_required !== undefined) {
+      rows = rows.filter((r) => Boolean(r.response_required) === filters.response_required);
+    }
+    if (filters.response_status) {
+      rows = rows.filter((r) => {
+        if (!r.response_required) return false;
+        const tasks = this.data.presentations.filter(
+          (p) => p.kind === kind && p.record_id === r.id && p.purpose === 'response'
+        );
+        const allDone = tasks.length > 0 && tasks.every((t) => Boolean(t.completed_at));
+        if (filters.response_status === 'completed' || filters.response_status === 'issued') return allDone;
+        if (filters.response_status === 'pending') return !allDone;
+        if (filters.response_status === 'overdue') return !allDone && this.isRecordOverdue(r);
+        return true;
+      });
+    }
+    if (filters.presentation_state) {
+      rows = rows.filter((r) => {
+        const tasks = this.data.presentations.filter(
+          (p) => p.kind === kind && p.record_id === r.id && p.purpose !== 'response'
+        );
+        if (filters.presentation_state === 'none') return !r.presentation_required && tasks.length === 0;
+        if (filters.presentation_state === 'pending') return (r.presentation_required || tasks.length > 0) && tasks.some((t) => !t.completed_at);
+        if (filters.presentation_state === 'completed') return tasks.length > 0 && tasks.every((t) => Boolean(t.completed_at));
+        if (filters.presentation_state === 'overdue') return this.isRecordOverdue(r);
+        return true;
+      });
+    }
     if (filters.date_from) rows = rows.filter((r) => (r.date || '') >= filters.date_from!);
     if (filters.date_to) rows = rows.filter((r) => (r.date || '') <= filters.date_to!);
     if (words.length > 0) {
       rows = rows.filter((r) => {
-        const blob = normalizeArabic(`${r.number} ${r.title} ${r.party} ${r.department} ${r.notes}`);
+        const blob = normalizeArabic(`${r.number} ${r.code || ''} ${r.title} ${r.party} ${r.department} ${r.notes}`);
         return words.every((w) => blob.includes(w));
       });
     }
 
     rows.sort((a, b) => {
+      if (filters.sort === 'date_asc') return (a.date || '').localeCompare(b.date || '') || a.id - b.id;
+      if (filters.sort === 'number_desc') return (b.number || '').localeCompare(a.number || '');
+      if (filters.sort === 'number_asc') return (a.number || '').localeCompare(b.number || '');
+      if (filters.sort === 'updated_desc') return (b.updated_at || '').localeCompare(a.updated_at || '');
       const da = a.date || '';
       const db = b.date || '';
       if (da !== db) return db.localeCompare(da);
@@ -724,6 +828,40 @@ class DataStore {
       approx: false,
       rows: sliced.map((r) => this.recordDict(r, user)),
     };
+  }
+
+  findDuplicates(
+    user: User,
+    kind: RecordKind,
+    ctype: string,
+    number: string,
+    excludeId?: number | null,
+    recDate?: string | null,
+    partyId?: number | null,
+    title?: string
+  ): Array<{ id: number; type: string; number: string; title: string; date: string | null; status: string }> {
+    this.require(user, 'view');
+    const normNum = normalizeArabic((number || '').trim());
+    if (!normNum) return [];
+    const normTitle = normalizeArabic((title || '').trim());
+    const matches = this.data.records.filter((r) => {
+      if (r.is_deleted || r.kind !== kind || r.type !== ctype) return false;
+      if (excludeId && r.id === excludeId) return false;
+      if (normalizeArabic(r.number || '') === normNum) return true;
+      if (recDate && partyId && normTitle) {
+        const pId = ctype === 'وارد' ? r.origin_entity_id : r.recipient_entity_id;
+        if (r.date === recDate && pId === partyId && normalizeArabic(r.title || '') === normTitle) return true;
+      }
+      return false;
+    });
+    return matches.slice(0, 5).map((r) => ({
+      id: r.id,
+      type: r.type,
+      number: r.number,
+      title: r.title,
+      date: r.date,
+      status: r.status,
+    }));
   }
 
   saveRecord(
@@ -769,6 +907,7 @@ class DataStore {
       rec = existing;
       rec.type = ctype;
       rec.number = number;
+      rec.code = String(payload.code || '').trim();
       rec.title = title;
       rec.date = recDate;
       rec.received_at = payload.received_at ? String(payload.received_at).slice(0, 10) : null;
@@ -800,6 +939,7 @@ class DataStore {
         kind,
         type: ctype,
         number,
+        code: String(payload.code || '').trim(),
         title,
         date: recDate,
         received_at: payload.received_at ? String(payload.received_at).slice(0, 10) : null,
@@ -889,7 +1029,58 @@ class DataStore {
       }
     }
 
-    // Sync response/presentation follow-up tasks if enabled
+    // Sync explicit presentation/response task targets if provided
+    if (payload.tasks && typeof payload.tasks === 'object') {
+      const tasksObj = payload.tasks as Record<string, Record<string, number[]> | null | undefined>;
+      for (const purpose of ['present', 'response'] as const) {
+        const group = tasksObj[purpose];
+        if (!group || typeof group !== 'object') continue;
+        const desired = new Set<string>();
+        for (const [ttype, ids] of Object.entries(group)) {
+          for (const rawId of ids || []) {
+            const tid = Number(rawId);
+            if (!tid) continue;
+            desired.add(`${ttype}:${tid}`);
+            const existsTask = this.data.presentations.some(
+              (p) =>
+                p.kind === kind &&
+                p.record_id === rec.id &&
+                p.purpose === purpose &&
+                p.target_type === ttype &&
+                p.target_id === tid
+            );
+            if (!existsTask) {
+              const lkKind = ttype as LookupKind;
+              const tName = LOOKUP_KINDS.includes(lkKind) ? this.getLookupName(lkKind, tid) : `#${tid}`;
+              this.data.presentations.push({
+                id: this.nextId(),
+                kind,
+                record_id: rec.id,
+                purpose,
+                target_type: ttype,
+                target_id: tid,
+                target_name: tName || `#${tid}`,
+                deadline: purpose === 'response' ? rec.response_deadline : rec.presentation_deadline,
+                immediate: purpose === 'response' ? rec.response_immediate : rec.presentation_immediate,
+                completed_at: null,
+                completed_by: null,
+                reply_id: null,
+                no_outgoing_note: '',
+                created_at: now,
+              });
+            }
+          }
+        }
+        // Remove uncompleted tasks no longer selected
+        this.data.presentations = this.data.presentations.filter((p) => {
+          if (p.kind !== kind || p.record_id !== rec.id || p.purpose !== purpose || p.completed_at) return true;
+          if (!['branch', 'department', 'person', 'position'].includes(p.target_type)) return true;
+          return desired.has(`${p.target_type}:${p.target_id}`);
+        });
+      }
+    }
+
+    // Sync response/presentation follow-up tasks if enabled (fallback when no explicit tasks given)
     if (rec.response_required) {
       const hasTask = this.data.presentations.some(
         (p) => p.kind === kind && p.record_id === rec.id && p.purpose === 'response' && !p.completed_at

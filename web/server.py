@@ -250,6 +250,7 @@ def _record_dict(rec, wf=None, fav_marks: list[dict] | None = None) -> dict[str,
         "id": rec.id,
         "type": rec.type,
         "number": rec.number or "",
+        "code": getattr(rec, "code", "") or "",
         "title": rec.title or "",
         "date": _iso(getattr(rec, "date", None)),
         "correspondence_date": _iso(getattr(rec, "date", None)),
@@ -758,11 +759,13 @@ def _build_filters(
     origin_entity_id: int | None = None,
     recipient_entity_id: int | None = None,
     intended_entity_id: int | None = None,
+    directed_entity_id: int | None = None,
     branch_id: int | None = None,
     department_id: int | None = None,
     person_id: int | None = None,
     position_id: int | None = None,
     is_copy: str | bool | None = None,
+    response_required: str | bool | None = None,
     response_status: str = "",
     presentation_state: str = "",
     has_attachments: str | bool | None = None,
@@ -771,6 +774,7 @@ def _build_filters(
     date_to: str | None = None,
     scoped: bool = True,
 ) -> reports.Filters:
+    eff_intended = intended_entity_id if intended_entity_id is not None else directed_entity_id
     return reports.Filters(
         text=text or "",
         ctype=ctype or "",
@@ -780,12 +784,13 @@ def _build_filters(
         favorites_only=bool(favorites_only),
         origin_entity_id=origin_entity_id,
         recipient_entity_id=recipient_entity_id,
-        intended_entity_id=intended_entity_id,
+        intended_entity_id=eff_intended,
         branch_id=branch_id,
         department_id=department_id,
         person_id=person_id,
         position_id=position_id,
         is_copy=_parse_bool(is_copy),
+        response_required=_parse_bool(response_required),
         response_status=response_status or "",
         presentation_state=presentation_state or "",
         has_attachments=_parse_bool(has_attachments),
@@ -819,11 +824,13 @@ def api_list_records(
     origin_entity_id: int | None = None,
     recipient_entity_id: int | None = None,
     intended_entity_id: int | None = None,
+    directed_entity_id: int | None = None,
     branch_id: int | None = None,
     department_id: int | None = None,
     person_id: int | None = None,
     position_id: int | None = None,
     is_copy: str | None = None,
+    response_required: str | None = None,
     response_status: str = "",
     presentation_state: str = "",
     has_attachments: str | None = None,
@@ -844,11 +851,13 @@ def api_list_records(
         origin_entity_id=origin_entity_id,
         recipient_entity_id=recipient_entity_id,
         intended_entity_id=intended_entity_id,
+        directed_entity_id=directed_entity_id,
         branch_id=branch_id,
         department_id=department_id,
         person_id=person_id,
         position_id=position_id,
         is_copy=is_copy,
+        response_required=response_required,
         response_status=response_status,
         presentation_state=presentation_state,
         has_attachments=has_attachments,
@@ -885,11 +894,13 @@ def api_export_records_excel(
     origin_entity_id: int | None = None,
     recipient_entity_id: int | None = None,
     intended_entity_id: int | None = None,
+    directed_entity_id: int | None = None,
     branch_id: int | None = None,
     department_id: int | None = None,
     person_id: int | None = None,
     position_id: int | None = None,
     is_copy: str | None = None,
+    response_required: str | None = None,
     response_status: str = "",
     presentation_state: str = "",
     has_attachments: str | None = None,
@@ -907,11 +918,13 @@ def api_export_records_excel(
         origin_entity_id=origin_entity_id,
         recipient_entity_id=recipient_entity_id,
         intended_entity_id=intended_entity_id,
+        directed_entity_id=directed_entity_id,
         branch_id=branch_id,
         department_id=department_id,
         person_id=person_id,
         position_id=position_id,
         is_copy=is_copy,
+        response_required=response_required,
         response_status=response_status,
         presentation_state=presentation_state,
         has_attachments=has_attachments,
@@ -923,6 +936,30 @@ def api_export_records_excel(
     res = reports.search_records(f, kind=kind, limit=None, offset=0)
     path = sv.export_excel(res.rows, kind=kind)
     return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.get("/api/records/{kind}/check-duplicate")
+def api_check_record_duplicate(
+    kind: str,
+    ctype: str = "وارد",
+    number: str = "",
+    exclude_id: int | None = None,
+    date: str | None = None,
+    party_id: int | None = None,
+    title: str = "",
+):
+    if not (number or "").strip():
+        return {"duplicates": []}
+    dups = sv.find_duplicates(
+        ctype=ctype or "وارد",
+        number=number.strip(),
+        exclude_id=exclude_id,
+        kind=kind,
+        rec_date=_parse_date(date),
+        party_id=party_id,
+        title=title or "",
+    )
+    return {"duplicates": [_related_brief(r) for r in dups]}
 
 
 @app.get("/api/records/{kind}/{cid}/visits-voyages")
@@ -950,6 +987,10 @@ def api_get_record(kind: str, cid: int):
     out["task_selection_present"] = _clean(sv.get_task_selection(cid, kind=kind, purpose="present"))
     out["task_selection_response"] = _clean(sv.get_task_selection(cid, kind=kind, purpose="response"))
     out["related"] = [_related_brief(r) for r in sv.related_records(cid, kind=kind)]
+    try:
+        out["review"] = _clean(distribution.record_review(kind, cid))
+    except Exception:
+        out["review"] = None
     return out
 
 
@@ -957,6 +998,7 @@ def _prepare_record_payload(payload: dict[str, Any]) -> tuple[dict, list[dict], 
     data = {
         "type": str(payload.get("type") or "وارد"),
         "number": str(payload.get("number") or "").strip(),
+        "code": str(payload.get("code") or "").strip(),
         "title": str(payload.get("title") or "").strip(),
         "date": _parse_date(payload.get("date") or payload.get("correspondence_date")),
         "status": str(payload.get("status") or "قيد المتابعة"),
