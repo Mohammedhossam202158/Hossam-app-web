@@ -156,29 +156,40 @@
   function updateNotifBadge() {
     const n = state.boot?.unread_notifications || 0;
     const badge = $("#notif-badge");
-    badge.textContent = String(n);
-    badge.classList.toggle("hidden", n <= 0);
+    if (badge) {
+      badge.textContent = String(n);
+      badge.classList.toggle("hidden", n <= 0);
+    }
+    const sideBadge = $("#side-notif-badge");
+    if (sideBadge) {
+      sideBadge.textContent = String(n);
+      sideBadge.classList.toggle("hidden", n <= 0);
+    }
   }
 
   async function renderTopbar() {
     const u = state.boot.user;
-    $("#top-user-name").textContent = u.full_name || u.username;
+    const displayName = u.full_name && u.full_name !== u.username ? `${u.full_name} (${u.username})` : u.username;
+    $("#top-user-name").textContent = displayName;
     $("#top-user-role").textContent = u.role_label;
+    if ($("#side-user-name")) $("#side-user-name").textContent = u.full_name || u.username;
+    if ($("#side-user-role")) $("#side-user-role").textContent = u.role_label;
     $("#btn-scope-mine").classList.toggle("active", state.boot.view_mode === "mine");
     $("#btn-scope-all").classList.toggle("active", state.boot.view_mode === "all");
     updateNotifBadge();
 
-    // AccountStrip: الشخص، الفرع، والأعمال الإضافية
+    // AccountStrip: مطابق لشريط الحساب في الديسكتوب
     const info = state.boot.account_info || {};
     const pills = [];
     const personLbl = info.person || info.person_name || "";
     const branchLbl = info.branch || info.branch_name || "";
-    if (personLbl) pills.push(`<span class="account-pill" title="الشخص المرتبط">👤 ${esc(personLbl)}</span>`);
-    if (branchLbl) pills.push(`<span class="account-pill" title="الفرع">🏛 ${esc(branchLbl)}</span>`);
-    (info.position_names || info.positions || []).forEach((p) => {
-      const pname = typeof p === "string" ? p : (p?.name || "");
-      if (pname) pills.push(`<span class="account-pill" title="عمل إضافي">🏷 ${esc(pname)}</span>`);
-    });
+    const posList = (info.position_names || info.positions || [])
+      .map((p) => (typeof p === "string" ? p : (p?.name || "")))
+      .filter(Boolean);
+
+    pills.push(`<span class="account-pill" title="الشخص المرتبط"><span class="muted">الحساب يخص:</span> ${esc(personLbl || "غير مرتبط")}</span>`);
+    pills.push(`<span class="account-pill" title="الفرع"><span class="muted">الفرع:</span> ${esc(branchLbl || "غير مرتبط")}</span>`);
+    pills.push(`<span class="account-pill" title="العمل الإضافي"><span class="muted">العمل الإضافي:</span> ${esc(posList.length ? posList.join("، ") : "لا يوجد")}</span>`);
     if (!personLbl && !branchLbl) {
       pills.push(`<button type="button" id="btn-account-link-warn" class="account-warn-pill" title="هذا الحساب غير مربوط بشخص أو فرع">⚠ ارتباط الحساب يحتاج مراجعة</button>`);
     }
@@ -355,14 +366,26 @@
 
   // Sidebar collapse & Quick refresh
   const toggleSideBtn = $("#btn-toggle-sidebar");
+  const expandSideBtn = $("#btn-expand-sidebar");
+  const setSidebarCollapsed = (collapsed) => {
+    $("#app-shell").classList.toggle("sidebar-collapsed", collapsed);
+    if (expandSideBtn) expandSideBtn.classList.toggle("hidden", !collapsed);
+    try { localStorage.setItem("cs_sidebar_collapsed", collapsed ? "1" : "0"); } catch (_) {}
+  };
   if (toggleSideBtn) {
     try {
-      if (localStorage.getItem("cs_sidebar_collapsed") === "1") $("#app-shell").classList.add("sidebar-collapsed");
+      if (localStorage.getItem("cs_sidebar_collapsed") === "1") setSidebarCollapsed(true);
     } catch (_) {}
     toggleSideBtn.addEventListener("click", () => {
-      const collapsed = $("#app-shell").classList.toggle("sidebar-collapsed");
-      try { localStorage.setItem("cs_sidebar_collapsed", collapsed ? "1" : "0"); } catch (_) {}
+      setSidebarCollapsed(!$("#app-shell").classList.contains("sidebar-collapsed"));
     });
+  }
+  if (expandSideBtn) {
+    expandSideBtn.addEventListener("click", () => setSidebarCollapsed(false));
+  }
+  const navNotifBtn = $("#nav-notifications");
+  if (navNotifBtn) {
+    navNotifBtn.addEventListener("click", () => $("#btn-notifications")?.click());
   }
   const refreshBtn = $("#btn-refresh-view");
   if (refreshBtn) {
@@ -498,7 +521,9 @@
 
   // Navigation
   $$("#main-nav .nav-item").forEach((btn) => {
-    btn.addEventListener("click", () => loadView(btn.dataset.view));
+    if (btn.dataset.view) {
+      btn.addEventListener("click", () => loadView(btn.dataset.view));
+    }
   });
 
   async function loadView(view) {
@@ -597,31 +622,74 @@
     });
   }
 
-  // ---------------------------------------------------------------- 1. Dashboard
+  // ---------------------------------------------------------------- 1. Dashboard (Desktop Parity)
+  const dashState = {
+    section: "overview", // overview | correspondence | signal | visits | voyages | branches | entities
+    seen: "",            // "" | "seen" | "unseen"
+    showFilters: false,
+    text: "",
+    date_from: "",
+    date_to: "",
+    selBranch: "",
+    selEntity: "",
+  };
+
   async function renderDashboard(root) {
-    const data = await api("/api/dashboard");
+    const sec = dashState.section || "overview";
+    const isRecSec = ["overview", "correspondence", "signal", "branches", "entities"].includes(sec);
+    const showSeen = ["overview", "correspondence", "signal"].includes(sec);
+
+    const buildDashQuery = (extra = {}) => {
+      const p = new URLSearchParams();
+      if (sec === "correspondence" || sec === "signal") p.set("kind", sec);
+      if (showSeen && dashState.seen) p.set("seen", dashState.seen);
+      if (dashState.text) p.set("text", dashState.text);
+      if (dashState.date_from) p.set("date_from", dashState.date_from);
+      if (dashState.date_to) p.set("date_to", dashState.date_to);
+      if (sec === "branches" && dashState.selBranch) p.set("branch_id", dashState.selBranch);
+      Object.entries(extra).forEach(([k, v]) => { if (v) p.set(k, String(v)); });
+      return p;
+    };
+
+    const reqs = [api(`/api/dashboard?${buildDashQuery().toString()}`)];
+    if (sec === "branches") reqs.push(api("/api/lookups/branch?active_only=false"));
+    if (sec === "entities") reqs.push(api("/api/lookups/entity?active_only=false"));
+    if (sec === "entities" && dashState.selEntity) {
+      reqs.push(
+        api(`/api/dashboard?${buildDashQuery({ origin_entity_id: dashState.selEntity }).toString()}`),
+        api(`/api/dashboard?${buildDashQuery({ intended_entity_id: dashState.selEntity }).toString()}`),
+        api(`/api/dashboard?${buildDashQuery({ recipient_entity_id: dashState.selEntity }).toString()}`)
+      );
+    }
+
+    const resArr = await Promise.all(reqs);
+    const data = resArr[0] || {};
     const d = data.dashboard || {};
     const inds = d.indicators || {};
     const charts = d.charts || {};
     const vs = data.visits_summary || {};
     const vo = data.voyages_summary || {};
+    const sc = data.seen_counts || { all: d.total ?? 0, seen: 0, unseen: 0 };
+    const distPending = data.dist_pending ?? 0;
+    const indCount = (k) => (inds[k]?.items || []).length;
 
-    const indList = Object.values(inds);
-    const chartDefs = [
-      { key: "origin", title: "أكثر الجهات الوارد منها" },
-      { key: "recipient", title: "أكثر الجهات الصادر إليها" },
-      { key: "branch", title: "العروض حسب الفرع" },
-      { key: "person", title: "العروض حسب الضابط" },
-      { key: "monthly", title: "الحركة الشهرية (وارد / صادر)" },
+    const SECTIONS = [
+      ["overview", "🏠 العرض العام"],
+      ["correspondence", "📨 المكاتبات"],
+      ["signal", "📡 الإشارات"],
+      ["visits", "🏢 الزيارات"],
+      ["voyages", "⚓ طلعات الإبحار"],
+      ["branches", "🏬 الأفرع"],
+      ["entities", "🏛 الجهات"],
     ];
 
-    const renderBarCard = (cd) => {
-      const rows = charts[cd.key] || [];
+    const renderBarCard = (title, chartKey) => {
+      const rows = charts[chartKey] || [];
       if (!rows.length) return "";
       const maxVal = Math.max(1, ...rows.map((r) => (r.series || []).reduce((a, s) => a + (Number(s[2]) || 0), 0)));
       return `
         <div class="card">
-          <h3 style="margin-top:0">${esc(cd.title)}</h3>
+          <h3 style="margin-top:0">${esc(title)}</h3>
           <div class="bar-list">
             ${rows.map((r, idx) => {
               const total = (r.series || []).reduce((a, s) => a + (Number(s[2]) || 0), 0);
@@ -630,7 +698,7 @@
                 return `<div class="bar-fill" style="width:${pct}%;background:${esc(s[1] || "#2563eb")}" title="${esc(s[0])}: ${esc(s[2])}"></div>`;
               }).join("");
               return `
-                <div class="bar-row" data-chart="${cd.key}" data-idx="${idx}">
+                <div class="bar-row" data-chart="${chartKey}" data-idx="${idx}">
                   <div class="bar-meta">
                     <span>${esc(r.label)}</span>
                     <strong>${total}</strong>
@@ -644,60 +712,339 @@
       `;
     };
 
-    root.innerHTML = `
-      <div class="page-header">
-        <h2>لوحة المؤشرات</h2>
+    const renderSubHeader = (title, openView, openCaption) => `
+      <div class="dash-sub-header">
+        <div class="dash-section-title" style="margin:0">${title}</div>
         <div class="actions-row">
-          <button id="btn-dash-follow-report" class="btn btn-primary btn-sm">⚙️ تخصيص تقرير المتابعة</button>
-          <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-html")}" target="_blank">🖨️ تقرير المتابعة (PDF / طباعة)</a>
-          <a class="btn btn-secondary btn-sm" href="${authedUrl("/api/followup/report-word")}">📝 تقرير المتابعة (Word)</a>
+          ${openView ? `<button type="button" class="btn btn-secondary btn-sm dash-open-page" data-view="${openView}">${esc(openCaption)} ←</button>` : ""}
+          <button type="button" class="btn btn-ghost btn-sm dash-back-overview">↩ العودة إلى العرض العام</button>
         </div>
-      </div>
-
-      <div class="kpi-grid">
-        ${indList.length ? indList.map((ind) => `
-          <div class="kpi-card dash-ind-card" data-key="${esc(ind.key)}" style="border-top:4px solid ${esc(ind.color || "#1e88e5")}">
-            <div class="kpi-label">${esc(ind.label)}</div>
-            <div class="kpi-value">${(ind.items || []).length}</div>
-          </div>
-        `).join("") : `
-          <div class="kpi-card" data-jump="correspondence">
-            <div class="kpi-label">إجمالي المكاتبات والإشارات</div>
-            <div class="kpi-value">${esc(d.total ?? 0)}</div>
-          </div>
-        `}
-        <div class="kpi-card warning" data-jump="visits">
-          <div class="kpi-label">زيارات تحتاج تقرير نجاح</div>
-          <div class="kpi-value">${esc(vs.needs_report ?? 0)}</div>
-        </div>
-        <div class="kpi-card warning" data-jump="voyages">
-          <div class="kpi-label">طلعات تحتاج استكمال</div>
-          <div class="kpi-value">${esc(vo.needs_completion ?? 0)}</div>
-        </div>
-        <div class="kpi-card success" data-jump="voyages">
-          <div class="kpi-label">إجمالي ساعات الإبحار / الأميال</div>
-          <div class="kpi-value" style="font-size:20px">${esc(vo.hours ?? 0)} س • ${esc(vo.miles ?? 0)} ميل</div>
-        </div>
-      </div>
-
-      <div class="charts-grid">
-        ${chartDefs.map(renderBarCard).join("")}
       </div>
     `;
 
-    $("#btn-dash-follow-report", root).addEventListener("click", openFollowReportDialog);
+    const renderIndGrid = (indMap, keys, tagPrefix = "main") => {
+      const valid = keys.filter((k) => indMap[k]);
+      if (!valid.length) return "";
+      return `
+        <div class="kpi-grid">
+          ${valid.map((k) => {
+            const it = indMap[k];
+            return `
+              <div class="kpi-card clickable dash-ind-card" data-src="${tagPrefix}" data-key="${esc(k)}" style="border-top:4px solid ${esc(it.color || "#1d4ed8")}">
+                <div class="kpi-label">${esc(it.label)}</div>
+                <div class="kpi-value">${(it.items || []).length}</div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
+    };
+
+    const GROUPS = [
+      ["ملخص السجلات", ["correspondence_وارد", "correspondence_صادر", "signal_وارد", "signal_صادر", "resp_required", "resp_done", "resp_pending", "with_attachments"]],
+      ["العرض على الأفرع والأقسام والضباط", ["rec_wait_branch", "rec_wait_dept", "rec_wait_person", "task_done", "task_pending"]],
+      ["الرد — كل فرع / قسم / ضابط مسؤول عن الرد = مهمة", ["rtask_done", "rtask_pending"]],
+    ];
+
+    const renderGroups = (kindOnly) => GROUPS.map(([gTitle, keys]) => {
+      const filtered = keys.filter((k) => !kindOnly || (!k.startsWith("correspondence_") && !k.startsWith("signal_")) || k.startsWith(`${kindOnly}_`));
+      const html = renderIndGrid(inds, filtered);
+      return html ? `<div class="dash-section-title">${esc(gTitle)}</div>${html}` : "";
+    }).join("");
+
+    let bodyHtml = "";
+    const extraIndSources = { main: inds };
+
+    if (sec === "overview") {
+      bodyHtml = `
+        <div class="dash-hero-grid">
+          <button type="button" class="dash-hero-tile" data-sec="correspondence" style="background:linear-gradient(90deg,#1d4ed8,#1e3a8a)">
+            <div class="dash-hero-title">📨 المكاتبات</div>
+            <div class="dash-hero-line">وارد ${indCount("correspondence_وارد")} | صادر ${indCount("correspondence_صادر")}</div>
+          </button>
+          <button type="button" class="dash-hero-tile" data-sec="signal" style="background:linear-gradient(90deg,#6d28d9,#4c1d95)">
+            <div class="dash-hero-title">📡 الإشارات</div>
+            <div class="dash-hero-line">وارد ${indCount("signal_وارد")} | صادر ${indCount("signal_صادر")}</div>
+          </button>
+          <button type="button" class="dash-hero-tile" data-sec="visits" style="background:linear-gradient(90deg,#0f766e,#134e4a)">
+            <div class="dash-hero-title">🏢 الزيارات</div>
+            <div class="dash-hero-line">قادمة ${vs.upcoming ?? 0} | جارية ${vs.ongoing ?? 0} | تحتاج تقريراً ${vs.needs_report ?? 0}</div>
+          </button>
+          <button type="button" class="dash-hero-tile" data-sec="voyages" style="background:linear-gradient(90deg,#0369a1,#075985)">
+            <div class="dash-hero-title">⚓ طلعات الإبحار</div>
+            <div class="dash-hero-line">جارية ${vo.ongoing ?? 0} | تحتاج استكمال ${vo.needs_completion ?? 0} | الإجمالي ${vo.count ?? 0}</div>
+          </button>
+        </div>
+
+        <div class="dash-section-title">يحتاج انتباهك الآن</div>
+        <div class="dash-alerts-grid">
+          <button type="button" class="dash-alert-card dash-ind-card" data-src="main" data-key="resp_pending" style="--accent:#d97706">
+            <div>
+              <div class="dash-alert-num">${indCount("resp_pending")}</div>
+              <div class="dash-alert-lbl">بانتظار الرد</div>
+            </div>
+            <div class="dash-alert-icon">⏳</div>
+          </button>
+          <button type="button" class="dash-alert-card" data-jump-visit="missing" style="--accent:#c62828">
+            <div>
+              <div class="dash-alert-num">${vs.needs_report ?? 0}</div>
+              <div class="dash-alert-lbl">زيارات انتهت ولم يُسجّل تقريرها</div>
+            </div>
+            <div class="dash-alert-icon">⚠️</div>
+          </button>
+          <button type="button" class="dash-alert-card" data-jump-voyage="needs_completion" style="--accent:#c62828">
+            <div>
+              <div class="dash-alert-num">${vo.needs_completion ?? 0}</div>
+              <div class="dash-alert-lbl">طلعات تحتاج استكمال</div>
+            </div>
+            <div class="dash-alert-icon">⚠️</div>
+          </button>
+          <button type="button" class="dash-alert-card dash-ind-card" data-src="main" data-key="task_pending" style="--accent:#d97706">
+            <div>
+              <div class="dash-alert-num">${indCount("task_pending")}</div>
+              <div class="dash-alert-lbl">متأخرات في الاطلاع (عرض لم يتم)</div>
+            </div>
+            <div class="dash-alert-icon">⏳</div>
+          </button>
+          <button type="button" class="dash-alert-card" data-jump-dist="pending" style="--accent:#c62828">
+            <div>
+              <div class="dash-alert-num">${distPending}</div>
+              <div class="dash-alert-lbl">توزيعات بانتظار التأكيد</div>
+            </div>
+            <div class="dash-alert-icon">📬</div>
+          </button>
+        </div>
+      `;
+    } else if (sec === "correspondence" || sec === "signal") {
+      const lbl = sec === "correspondence" ? "المكاتبات" : "الإشارات";
+      bodyHtml = `
+        ${renderSubHeader((sec === "correspondence" ? "📨 " : "📡 ") + lbl, sec, `فتح صفحة ${lbl}`)}
+        ${renderGroups(sec)}
+        <div class="charts-grid">
+          ${renderBarCard("الوارد والصادر شهرياً", "monthly")}
+          ${renderBarCard("أكثر الجهات الوارد منها", "origin")}
+          ${renderBarCard("أكثر الجهات الصادر لها", "recipient")}
+          ${renderBarCard("العرض حسب الفرع (مهام)", "branch")}
+          ${renderBarCard("العرض حسب القسم (مهام)", "department")}
+          ${renderBarCard("العرض حسب الضابط (مهام)", "person")}
+        </div>
+      `;
+    } else if (sec === "visits") {
+      const near = vs.nearest;
+      bodyHtml = `
+        ${renderSubHeader("🏢 الزيارات", "visits", "فتح صفحة الزيارات")}
+        <div class="dash-section-title">الزيارات (لا تتأثر بالفلاتر أعلاه)</div>
+        <div class="dash-alerts-grid">
+          <button type="button" class="dash-alert-card" data-jump-visit="" style="--accent:#1d4ed8"><div><div class="dash-alert-num">${vs.upcoming ?? 0}</div><div class="dash-alert-lbl">الزيارات القادمة</div></div><div class="dash-alert-icon">📅</div></button>
+          <button type="button" class="dash-alert-card" data-jump-visit="" style="--accent:#0f766e"><div><div class="dash-alert-num">${vs.ongoing ?? 0}</div><div class="dash-alert-lbl">الزيارات الجارية حالياً</div></div><div class="dash-alert-icon">🏢</div></button>
+          <button type="button" class="dash-alert-card" data-jump-visit="missing" style="--accent:#c62828"><div><div class="dash-alert-num">${vs.needs_report ?? 0}</div><div class="dash-alert-lbl">انتهت ولم يُسجّل تقريرها</div></div><div class="dash-alert-icon">⚠️</div></button>
+          <button type="button" class="dash-alert-card" data-jump-visit="has" style="--accent:#15803d"><div><div class="dash-alert-num">${vs.completed ?? 0}</div><div class="dash-alert-lbl">الزيارات المكتملة</div></div><div class="dash-alert-icon">✅</div></button>
+          <button type="button" class="dash-alert-card" data-jump-visit="" style="--accent:#d97706"><div><div class="dash-alert-num">${vs.followup ?? 0}</div><div class="dash-alert-lbl">زيارات تحتاج متابعة</div></div><div class="dash-alert-icon">⏳</div></button>
+        </div>
+        <div class="card" style="border-right:4px solid #6d28d9;cursor:pointer" data-jump-visit="">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div><strong>أقرب زيارة قادمة:</strong> ${near ? `${esc(near.company || near.company_name || "")} (${esc(near.start_date || "")})` : "لا توجد زيارات قادمة"}</div>
+            <span class="badge badge-info">${near ? esc(near.state?.label || "قادمة") : "—"}</span>
+          </div>
+        </div>
+      `;
+    } else if (sec === "voyages") {
+      bodyHtml = `
+        ${renderSubHeader("⚓ طلعات الإبحار", "voyages", "فتح صفحة الطلعات")}
+        <div class="dash-section-title">طلعات الإبحار (إجماليات كل التاريخ)</div>
+        <div class="dash-alerts-grid">
+          <button type="button" class="dash-alert-card" data-jump-voyage="stats" style="--accent:#1d4ed8"><div><div class="dash-alert-num">${vo.count ?? 0}</div><div class="dash-alert-lbl">إجمالي عدد الطلعات</div></div><div class="dash-alert-icon">⚓</div></button>
+          <button type="button" class="dash-alert-card" data-jump-voyage="stats" style="--accent:#0f766e"><div><div class="dash-alert-num">${vo.hours ?? 0}</div><div class="dash-alert-lbl">إجمالي ساعات الإبحار</div></div><div class="dash-alert-icon">⏱</div></button>
+          <button type="button" class="dash-alert-card" data-jump-voyage="stats" style="--accent:#6d28d9"><div><div class="dash-alert-num">${vo.miles ?? 0}</div><div class="dash-alert-lbl">إجمالي الأميال البحرية</div></div><div class="dash-alert-icon">🧭</div></button>
+          <button type="button" class="dash-alert-card" data-jump-voyage="ongoing" style="--accent:#0f766e"><div><div class="dash-alert-num">${vo.ongoing ?? 0}</div><div class="dash-alert-lbl">طلعات جارية</div></div><div class="dash-alert-icon">🚢</div></button>
+          <button type="button" class="dash-alert-card" data-jump-voyage="needs_completion" style="--accent:#c62828"><div><div class="dash-alert-num">${vo.needs_completion ?? 0}</div><div class="dash-alert-lbl">طلعات تحتاج استكمال</div></div><div class="dash-alert-icon">⚠️</div></button>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" data-jump-voyage="stats">📊 الإحصاءات التفصيلية للطلعات (فترات ورسوم)</button>
+      `;
+    } else if (sec === "branches") {
+      const branches = resArr[1]?.rows || [];
+      bodyHtml = `
+        ${renderSubHeader("🏬 الأفرع", null, "")}
+        <div class="filter-bar">
+          <label class="field" style="flex-direction:row;align-items:center;gap:8px">
+            <span>اختر الفرع:</span>
+            <select id="dash-pick-branch" style="min-width:240px">
+              <option value="">— كل الأفرع —</option>
+              ${branches.map((b) => `<option value="${b.id}" ${String(dashState.selBranch) === String(b.id) ? "selected" : ""}>${esc(b.name)}</option>`).join("")}
+            </select>
+          </label>
+          ${dashState.selBranch ? `<button type="button" id="dash-clear-branch" class="btn btn-ghost btn-sm">إلغاء اختيار الفرع</button>` : ""}
+        </div>
+        ${dashState.selBranch ? `
+          ${renderGroups(null)}
+          <div class="charts-grid">
+            ${renderBarCard("الوارد والصادر شهرياً (الفرع)", "monthly")}
+            ${renderBarCard("العرض حسب القسم (الفرع)", "department")}
+            ${renderBarCard("العرض حسب الضابط (الفرع)", "person")}
+          </div>
+        ` : `
+          <div class="muted" style="margin-bottom:10px;font-size:13px">اختر فرعاً لعرض مؤشراته، أو اضغط أي عمود في الرسوم لعرض سجلاته.</div>
+          <div class="charts-grid">
+            ${renderBarCard("العرض حسب الفرع (مهام)", "branch")}
+            ${renderBarCard("العرض حسب القسم (مهام)", "department")}
+            ${renderBarCard("العرض حسب الضابط (مهام)", "person")}
+          </div>
+        `}
+      `;
+    } else if (sec === "entities") {
+      const entities = resArr[1]?.rows || [];
+      if (dashState.selEntity && resArr[2]) {
+        extraIndSources.e_in = resArr[2]?.dashboard?.indicators || {};
+        extraIndSources.e_to = resArr[3]?.dashboard?.indicators || {};
+        extraIndSources.e_out = resArr[4]?.dashboard?.indicators || {};
+      }
+      bodyHtml = `
+        ${renderSubHeader("🏛 الجهات", null, "")}
+        <div class="filter-bar">
+          <label class="field" style="flex-direction:row;align-items:center;gap:8px">
+            <span>اختر الجهة:</span>
+            <select id="dash-pick-entity" style="min-width:240px">
+              <option value="">— كل الجهات —</option>
+              ${entities.map((e) => `<option value="${e.id}" ${String(dashState.selEntity) === String(e.id) ? "selected" : ""}>${esc(e.name)}</option>`).join("")}
+            </select>
+          </label>
+          ${dashState.selEntity ? `<button type="button" id="dash-clear-entity" class="btn btn-ghost btn-sm">إلغاء اختيار الجهة</button>` : ""}
+        </div>
+        ${dashState.selEntity ? `
+          <div class="dash-section-title">الوارد من هذه الجهة</div>
+          ${renderIndGrid(extraIndSources.e_in || {}, ["correspondence_وارد", "signal_وارد", "resp_required", "resp_done", "resp_pending"], "e_in")}
+          <div class="dash-section-title">الوارد إلى هذه الجهة</div>
+          ${renderIndGrid(extraIndSources.e_to || {}, ["correspondence_وارد", "signal_وارد"], "e_to")}
+          <div class="dash-section-title">الصادر إلى هذه الجهة</div>
+          ${renderIndGrid(extraIndSources.e_out || {}, ["correspondence_صادر", "signal_صادر"], "e_out")}
+        ` : `
+          <div class="muted" style="margin-bottom:10px;font-size:13px">اختر جهة لعرض ما ورد منها وما ورد إليها وما صدر إليها، أو اضغط أي عمود في الرسوم.</div>
+          <div class="charts-grid">
+            ${renderBarCard("أكثر الجهات الوارد منها", "origin")}
+            ${renderBarCard("أكثر الجهات الصادر لها", "recipient")}
+          </div>
+        `}
+      `;
+    }
+
+    root.innerHTML = `
+      <div class="dash-header">
+        <div>
+          <h2 style="margin:0">لوحة المعلومات</h2>
+          <div class="dash-sub">اختر قسماً لعرض معلوماته فقط، أو ابدأ من العرض العام. اضغط أي رقم لعرض تفاصيله</div>
+        </div>
+        <div class="actions-row" style="flex-wrap:wrap">
+          ${isRecSec ? `<button type="button" id="btn-dash-filters" class="btn btn-secondary btn-sm">🔎 فلاتر</button>` : ""}
+          <button type="button" id="btn-dash-refresh" class="btn btn-secondary btn-sm">تحديث</button>
+          ${can("export") ? `<a class="btn btn-secondary btn-sm" href="${authedUrl(`/api/dashboard/export-excel?${buildDashQuery().toString()}`)}">تصدير الملخص</a>` : ""}
+          <button type="button" id="btn-dash-follow-report" class="btn btn-ghost btn-sm">📝 تقرير المتابعة</button>
+        </div>
+      </div>
+
+      <div class="dash-seg-bar" role="tablist">
+        ${SECTIONS.map(([k, lbl]) => `<button type="button" class="dash-seg-btn ${sec === k ? "active" : ""}" data-sec="${k}">${lbl}</button>`).join("")}
+      </div>
+
+      ${showSeen ? `
+        <div class="dash-seen-row">
+          <div class="seen-bar" role="group" aria-label="حالة الاطلاع">
+            <button type="button" class="seen-seg dash-seen-btn ${!dashState.seen ? "active" : ""}" data-seen="">📚 الكل (${sc.all ?? 0})</button>
+            <button type="button" class="seen-seg dash-seen-btn ${dashState.seen === "seen" ? "active" : ""}" data-seen="seen">✓ Seen by CO (${sc.seen ?? 0})</button>
+            <button type="button" class="seen-seg dash-seen-btn ${dashState.seen === "unseen" ? "active" : ""}" data-seen="unseen">🆕 الجديد (${sc.unseen ?? 0})</button>
+          </div>
+        </div>
+      ` : ""}
+
+      ${isRecSec ? `
+        <form id="dash-filter-form" class="adv-filters ${dashState.showFilters ? "" : "hidden"}">
+          <label class="field"><span>بحث نصي</span><input type="search" name="text" value="${esc(dashState.text)}" placeholder="رقم / عنوان / جهة..." /></label>
+          <label class="field"><span>من تاريخ</span><input type="date" name="date_from" value="${esc(dashState.date_from)}" /></label>
+          <label class="field"><span>إلى تاريخ</span><input type="date" name="date_to" value="${esc(dashState.date_to)}" /></label>
+          <div class="actions-row" style="align-self:end">
+            <button type="submit" class="btn btn-primary btn-sm">تطبيق</button>
+            <button type="button" id="btn-dash-f-reset" class="btn btn-ghost btn-sm">مسح</button>
+          </div>
+        </form>
+      ` : ""}
+
+      ${bodyHtml}
+    `;
+
+    $$(".dash-seg-btn, .dash-hero-tile", root).forEach((b) => b.addEventListener("click", () => {
+      dashState.section = b.dataset.sec;
+      renderDashboard(root);
+    }));
+    $$(".dash-back-overview", root).forEach((b) => b.addEventListener("click", () => {
+      dashState.section = "overview";
+      renderDashboard(root);
+    }));
+    $$(".dash-open-page", root).forEach((b) => b.addEventListener("click", () => loadView(b.dataset.view)));
+    $$(".dash-seen-btn", root).forEach((b) => b.addEventListener("click", () => {
+      dashState.seen = b.dataset.seen || "";
+      renderDashboard(root);
+    }));
+    $("#btn-dash-filters", root)?.addEventListener("click", () => {
+      dashState.showFilters = !dashState.showFilters;
+      $("#dash-filter-form", root)?.classList.toggle("hidden", !dashState.showFilters);
+    });
+    $("#btn-dash-refresh", root)?.addEventListener("click", () => renderDashboard(root));
+    $("#btn-dash-follow-report", root)?.addEventListener("click", openFollowReportDialog);
+
+    $("#dash-filter-form", root)?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      dashState.text = String(fd.get("text") || "").trim();
+      dashState.date_from = String(fd.get("date_from") || "");
+      dashState.date_to = String(fd.get("date_to") || "");
+      renderDashboard(root);
+    });
+    $("#btn-dash-f-reset", root)?.addEventListener("click", () => {
+      dashState.text = ""; dashState.date_from = ""; dashState.date_to = "";
+      renderDashboard(root);
+    });
+
+    $("#dash-pick-branch", root)?.addEventListener("change", (e) => {
+      dashState.selBranch = e.target.value;
+      renderDashboard(root);
+    });
+    $("#dash-clear-branch", root)?.addEventListener("click", () => {
+      dashState.selBranch = "";
+      renderDashboard(root);
+    });
+    $("#dash-pick-entity", root)?.addEventListener("change", (e) => {
+      dashState.selEntity = e.target.value;
+      renderDashboard(root);
+    });
+    $("#dash-clear-entity", root)?.addEventListener("click", () => {
+      dashState.selEntity = "";
+      renderDashboard(root);
+    });
 
     $$(".dash-ind-card", root).forEach((card) => {
       card.addEventListener("click", () => {
-        const ind = inds[card.dataset.key];
+        const src = extraIndSources[card.dataset.src || "main"] || inds;
+        const ind = src[card.dataset.key];
         if (ind) openDrillModal(ind.label, ind.items || []);
       });
     });
-
-    $$(".kpi-card[data-jump]", root).forEach((card) => {
-      card.addEventListener("click", () => loadView(card.dataset.jump));
-    });
-
+    $$("[data-jump-visit]", root).forEach((el) => el.addEventListener("click", () => {
+      visitFilter.report = el.dataset.jumpVisit || "";
+      loadView("visits");
+    }));
+    $$("[data-jump-voyage]", root).forEach((el) => el.addEventListener("click", () => {
+      const target = el.dataset.jumpVoyage;
+      if (target === "stats") {
+        voyageState.tab = "stats";
+      } else {
+        voyageState.tab = "list";
+        voyageState.state = target || "";
+      }
+      loadView("voyages");
+    }));
+    $$("[data-jump-dist]", root).forEach((el) => el.addEventListener("click", () => {
+      distFilter.status = el.dataset.jumpDist || "all";
+      loadView("distribution");
+    }));
     $$(".bar-row", root).forEach((row) => {
       row.addEventListener("click", () => {
         const rows = charts[row.dataset.chart] || [];

@@ -62,60 +62,72 @@
   <!-- الواجهة الرئيسية -->
   <div id="app-shell" class="app-shell hidden">
     <aside class="sidebar" aria-label="القائمة الرئيسية">
-      <div class="sidebar-brand">
-        <img src="/resources/app_icon.png" alt="" class="brand-icon" />
-        <div>
-          <div class="brand-title">إدارة المكاتبات</div>
-          <div class="brand-sub">محلي • 127.0.0.1</div>
-        </div>
+      <div class="sidebar-top-ctrl">
+        <button id="btn-toggle-sidebar" class="btn btn-ghost btn-sm sidebar-burger" title="طي / توسيع القائمة الجانبية">☰</button>
+      </div>
+      <div class="sidebar-brand-desktop">
+        <img src="/resources/logo.png" alt="شعار سجم القدير" class="brand-emblem" />
+        <div class="brand-title-lg">نظام إدارة ومتابعة المكاتبات والإشارات</div>
+        <div class="brand-ship">سجم القدير</div>
       </div>
 
       <nav class="nav-list" id="main-nav">
-        <button class="nav-item active" data-view="dashboard">📊 لوحة المؤشرات</button>
-        <button class="nav-item" data-view="correspondence">📄 المكاتبات</button>
-        <button class="nav-item" data-view="signal">📡 الإشارات</button>
-        <button class="nav-item" data-view="followup">⏰ مركز المتابعة</button>
-        <button class="nav-item" data-view="distribution">📬 التوزيع الإلكتروني</button>
+        <button class="nav-item active" data-view="dashboard">🏠 لوحة المعلومات</button>
+        <button class="nav-item" data-view="followup">✅ مركز المتابعة</button>
+        <button class="nav-item" data-view="distribution">📬 التوزيعات الإلكترونية</button>
+        <button class="nav-item" data-view="correspondence">📨 المكاتبات والبحث</button>
+        <button class="nav-item" data-view="signal">📡 الإشارات والبحث</button>
         <button class="nav-item" data-view="visits">🏢 الزيارات</button>
         <button class="nav-item" data-view="voyages">⚓ طلعات الإبحار</button>
+        <button class="nav-item" id="nav-notifications" type="button">🔔 الإشعارات <span id="side-notif-badge" class="badge badge-danger hidden">0</span></button>
         <button class="nav-item" data-view="lookups" data-perm="manage_lists">🗂️ إدارة القوائم</button>
-        <button class="nav-item" data-view="admin" data-perm="manage_users">⚙️ الإدارة والنسخ</button>
+        <button class="nav-item" data-view="admin" data-perm="manage_users">💾 النسخ الاحتياطي والإدارة</button>
       </nav>
 
+      <div class="sidebar-user-box">
+        <div class="side-user-name">👤 <span id="side-user-name"></span></div>
+        <div id="side-user-role" class="side-user-role"></div>
+        <button id="btn-change-pass" class="btn side-btn-pass" title="تغيير كلمة المرور">تغيير كلمة المرور</button>
+        <button id="btn-logout" class="btn side-btn-logout">تسجيل الخروج</button>
+      </div>
+
       <div class="sidebar-footer">
-        <div class="offline-pill">🔒 محلي فقط — بدون إنترنت</div>
+        <div class="copyright-line">Developed by LT / Mohammed Hossam</div>
+        <div class="copyright-sub">حقوق النشر © 2026 | الإصدار 1.0</div>
       </div>
     </aside>
 
     <div class="main-area">
-      <header class="topbar">
-        <div class="topbar-right">
-          <button id="btn-toggle-sidebar" class="btn btn-ghost btn-sm" title="طي / توسيع القائمة الجانبية">☰</button>
-          <div class="user-chip">
-            <span id="top-user-name" class="user-name"></span>
-            <span id="top-user-role" class="badge badge-info"></span>
+      <header class="topbar-desktop">
+        <div class="topbar-row1">
+          <div class="topbar-pills">
+            <button id="btn-expand-sidebar" class="btn btn-ghost btn-sm hidden" title="إظهار القائمة الجانبية">☰</button>
+            <div class="user-chip-desktop">
+              <span class="user-icon">👤</span>
+              <span id="top-user-name" class="user-name"></span>
+              <span class="muted">•</span>
+              <span id="top-user-role" class="user-role-txt"></span>
+            </div>
+            <div id="account-strip" class="account-strip"></div>
           </div>
-          <div id="account-strip" class="account-strip"></div>
-
-          <div class="scope-group" role="group" aria-label="نطاق العرض">
-            <button id="btn-scope-mine" class="btn btn-sm btn-ghost" title="عرض ما يخص حسابي فقط">ما يخص حسابي</button>
-            <button id="btn-scope-all" class="btn btn-sm btn-ghost" title="عرض جميع البيانات">جميع البيانات</button>
-          </div>
-
-          <div id="view-as-wrap" class="view-as-wrap hidden">
-            <label for="view-as-select" class="sr-only">عرض حساب شخص</label>
-            <select id="view-as-select" class="select-sm" title="عرض حساب شخص (للمدير في المتابعة والتوزيعات)"></select>
+          <div class="topbar-actions">
+            <button id="btn-font-settings" class="btn btn-ghost btn-sm" title="حجم ونوع الخط">🔤 الخط</button>
+            <button id="btn-notifications" class="btn btn-secondary btn-sm" title="الإشعارات">
+              🔔 الإشعارات <span id="notif-badge" class="badge badge-danger hidden">0</span>
+            </button>
           </div>
         </div>
 
-        <div class="topbar-left">
-          <button id="btn-font-settings" class="btn btn-ghost btn-sm" title="حجم ونوع الخط">🔤 الخط</button>
-          <button id="btn-refresh-view" class="btn btn-ghost btn-sm" title="تحديث البيانات الحالية">🔄 تحديث</button>
-          <button id="btn-notifications" class="btn btn-ghost btn-sm" title="الإشعارات">
-            🔔 الإشعارات <span id="notif-badge" class="badge badge-danger hidden">0</span>
-          </button>
-          <button id="btn-change-pass" class="btn btn-ghost btn-sm" title="تغيير كلمة المرور">🔑 كلمة المرور</button>
-          <button id="btn-logout" class="btn btn-danger-outline btn-sm">تسجيل خروج</button>
+        <div class="topbar-row2">
+          <span class="scope-label">نطاق العرض:</span>
+          <div class="scope-group-desktop" role="group" aria-label="نطاق العرض">
+            <button id="btn-scope-mine" class="scope-seg" title="عرض ما يخص حسابي فقط">👤 ما يخص حسابي فقط</button>
+            <button id="btn-scope-all" class="scope-seg" title="عرض جميع البيانات">🌐 عرض جميع البيانات</button>
+            <div id="view-as-wrap" class="view-as-inline hidden">
+              <label for="view-as-select" class="sr-only">عرض حساب شخص</label>
+              <select id="view-as-select" class="scope-select" title="عرض حساب شخص (للمدير في المتابعة والتوزيعات)"></select>
+            </div>
+          </div>
         </div>
       </header>
 

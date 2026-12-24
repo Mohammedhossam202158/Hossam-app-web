@@ -599,26 +599,99 @@ def api_set_view_as(request: Request, payload: dict[str, Any]):
 
 # ---------------------------------------------------------------- Dashboard & Notifications
 @app.get("/api/dashboard")
-def api_dashboard(kind: str = ""):
-    f = reports.Filters(kind=kind, scoped=True)
+def api_dashboard(
+    kind: str = "",
+    seen: str = "",
+    text: str = "",
+    date_from: str | None = None,
+    date_to: str | None = None,
+    branch_id: int | None = None,
+    origin_entity_id: int | None = None,
+    intended_entity_id: int | None = None,
+    recipient_entity_id: int | None = None,
+):
+    base_f = reports.Filters(
+        kind=kind or "",
+        text=text or "",
+        date_from=_parse_date(date_from),
+        date_to=_parse_date(date_to),
+        branch_id=branch_id,
+        origin_entity_id=origin_entity_id,
+        intended_entity_id=intended_entity_id,
+        recipient_entity_id=recipient_entity_id,
+        scoped=True,
+    )
+    seen_counts = {"unseen": 0, "seen": 0, "all": 0}
+    for k in ([kind] if kind in ("correspondence", "signal") else ["correspondence", "signal"]):
+        c = reports.seen_counts(base_f, k)
+        for sk in seen_counts:
+            seen_counts[sk] += c.get(sk, 0)
+    f = reports.Filters(
+        kind=base_f.kind,
+        text=base_f.text,
+        seen=seen or "",
+        date_from=base_f.date_from,
+        date_to=base_f.date_to,
+        branch_id=base_f.branch_id,
+        origin_entity_id=base_f.origin_entity_id,
+        intended_entity_id=base_f.intended_entity_id,
+        recipient_entity_id=base_f.recipient_entity_id,
+        scoped=True,
+    )
     dash = reports.dashboard(f)
-    visits_list = visits.list_visits(scoped=True)
-    voyages_list = voyages.list_voyages(scoped=True)
+    vsumm = visits.summary(scoped=True)
+    voy_life = voyages.statistics("all", scoped=True)["lifetime"]
+    dist_pending = len(distribution.group_followup(distribution.pending_followup()))
     return _clean({
         "dashboard": dash,
+        "seen_counts": seen_counts,
+        "dist_pending": dist_pending,
         "visits_summary": {
-            "total": len(visits_list),
-            "needs_report": sum(1 for v in visits_list if v["state"]["key"] == visits.NEEDS_REPORT),
-            "ongoing": sum(1 for v in visits_list if v["state"]["key"] in (visits.TODAY, visits.ONGOING)),
-            "upcoming": sum(1 for v in visits_list if v["state"]["key"] == visits.UPCOMING),
+            "total": len(vsumm["upcoming"]) + len(vsumm["ongoing"]) + len(vsumm["needs_report"]) + len(vsumm["completed"]),
+            "upcoming": len(vsumm["upcoming"]),
+            "ongoing": len(vsumm["ongoing"]),
+            "needs_report": len(vsumm["needs_report"]),
+            "completed": len(vsumm["completed"]),
+            "followup": len(vsumm["followup"]),
+            "nearest": vsumm["nearest"],
         },
         "voyages_summary": {
-            **voyages.summarize(voyages_list),
-            "needs_completion": sum(1 for v in voyages_list if v["state"]["key"] == voyages.NEEDS_COMPLETION),
-            "ongoing": sum(1 for v in voyages_list if v["state"]["key"] == voyages.ONGOING),
+            "count": voy_life["count"],
+            "hours": voy_life["hours"],
+            "miles": voy_life["miles"],
+            "needs_completion": voy_life["by_state"].get(voyages.NEEDS_COMPLETION, 0),
+            "ongoing": voy_life["by_state"].get(voyages.ONGOING, 0),
         },
         "unread_notifications": sv.notification_count(),
     })
+
+
+@app.get("/api/dashboard/export-excel")
+def api_dashboard_export_excel(
+    request: Request,
+    kind: str = "",
+    seen: str = "",
+    text: str = "",
+    date_from: str | None = None,
+    date_to: str | None = None,
+    branch_id: int | None = None,
+    origin_entity_id: int | None = None,
+):
+    security.require("export")
+    f = reports.Filters(
+        kind=kind or "",
+        seen=seen or "",
+        text=text or "",
+        date_from=_parse_date(date_from),
+        date_to=_parse_date(date_to),
+        branch_id=branch_id,
+        origin_entity_id=origin_entity_id,
+        scoped=True,
+    )
+    dash = reports.dashboard(f)
+    path = reports.export_dashboard(dash)
+    sv.log_security_event("export_dashboard", "dashboard", None, {"ip": _client_ip(request)})
+    return FileResponse(path=str(path), filename=path.name, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @app.get("/api/notifications")

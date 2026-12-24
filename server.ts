@@ -9,6 +9,7 @@ import * as XLSX from 'xlsx';
 import {
   buildCrewReportHtml,
   buildDashboard,
+  exportDashboardExcel,
   buildFollowupData,
   buildFollowupReportHtml,
   buildRecordsExcelBuffer,
@@ -357,8 +358,34 @@ app.post('/api/scope/view-as', (req, res) => {
 // ---------------------------------------------------------------- Dashboard & Notifications
 app.get('/api/dashboard', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'view');
-  const kind = String(req.query.kind || '');
-  res.json(buildDashboard(me, kind));
+  const q = {
+    kind: String(req.query.kind || ''),
+    seen: String(req.query.seen || ''),
+    text: String(req.query.text || ''),
+    date_from: req.query.date_from ? String(req.query.date_from) : undefined,
+    date_to: req.query.date_to ? String(req.query.date_to) : undefined,
+    branch_id: req.query.branch_id ? Number(req.query.branch_id) : null,
+    origin_entity_id: req.query.origin_entity_id ? Number(req.query.origin_entity_id) : null,
+    intended_entity_id: req.query.intended_entity_id ? Number(req.query.intended_entity_id) : null,
+    recipient_entity_id: req.query.recipient_entity_id ? Number(req.query.recipient_entity_id) : null,
+  };
+  res.json(buildDashboard(me, q.kind, q));
+});
+
+app.get('/api/dashboard/export-excel', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'export');
+  const buf = exportDashboardExcel(me, {
+    kind: String(req.query.kind || ''),
+    seen: String(req.query.seen || ''),
+    text: String(req.query.text || ''),
+    date_from: req.query.date_from ? String(req.query.date_from) : undefined,
+    date_to: req.query.date_to ? String(req.query.date_to) : undefined,
+    branch_id: req.query.branch_id ? Number(req.query.branch_id) : null,
+    origin_entity_id: req.query.origin_entity_id ? Number(req.query.origin_entity_id) : null,
+  });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="dashboard_${todayIso()}.xlsx"`);
+  res.send(buf);
 });
 
 app.get('/api/notifications', (req, res) => {
