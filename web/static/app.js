@@ -167,8 +167,10 @@
     // AccountStrip: الشخص، الفرع، والأعمال الإضافية
     const info = state.boot.account_info || {};
     const pills = [];
-    if (info.person_name) pills.push(`<span class="account-pill" title="الشخص المرتبط">👤 ${esc(info.person_name)}</span>`);
-    if (info.branch_name) pills.push(`<span class="account-pill" title="الفرع">🏛 ${esc(info.branch_name)}</span>`);
+    const personLbl = info.person || info.person_name || "";
+    const branchLbl = info.branch || info.branch_name || "";
+    if (personLbl) pills.push(`<span class="account-pill" title="الشخص المرتبط">👤 ${esc(personLbl)}</span>`);
+    if (branchLbl) pills.push(`<span class="account-pill" title="الفرع">🏛 ${esc(branchLbl)}</span>`);
     (info.position_names || info.positions || []).forEach((p) => {
       const pname = typeof p === "string" ? p : (p?.name || "");
       if (pname) pills.push(`<span class="account-pill" title="عمل إضافي">🏷 ${esc(pname)}</span>`);
@@ -1834,17 +1836,20 @@
 
       <div class="table-wrap">
         <table>
-          <thead><tr><th>الشركة</th><th>النوع</th><th>من</th><th>إلى</th><th>المسؤول / مسؤول التقرير</th><th>الحالة</th><th>إجراءات</th></tr></thead>
+          <thead><tr><th>الشركة / الموضوع</th><th>النوع</th><th>من</th><th>إلى</th><th>المسؤول / مسؤول التقرير</th><th>الحالة</th><th>إجراءات</th></tr></thead>
           <tbody>
             ${rows.length ? rows.map((v) => `
               <tr>
-                <td><strong>${esc(v.company_name || "—")}</strong></td>
-                <td>${esc(v.visit_type_name || "—")}</td>
+                <td>
+                  <strong>${esc(v.company || v.company_name || "—")}</strong>
+                  ${v.subject ? `<div class="muted" style="font-size:11px">${esc(v.subject)}</div>` : ""}
+                </td>
+                <td>${esc(v.visit_type || v.visit_type_name || "—")}</td>
                 <td>${esc(v.start_date)}</td>
                 <td>${esc(v.end_date)}</td>
                 <td>
-                  <div>${esc(v.responsible_name || "—")}</div>
-                  ${v.report_owner_name ? `<div class="muted" style="font-size:11px">تقرير: ${esc(v.report_owner_name)}</div>` : ""}
+                  <div>${esc(v.responsible || v.responsible_name || "—")}</div>
+                  ${(v.report_owner_text || v.report_owner_name) ? `<div class="muted" style="font-size:11px">تقرير: ${esc(v.report_owner_text || v.report_owner_name)}</div>` : ""}
                 </td>
                 <td><span class="badge ${v.state.key === "completed" ? "badge-success" : v.state.key === "needs_report" ? "badge-danger" : "badge-info"}">${esc(v.state.label)}</span></td>
                 <td>
@@ -1894,18 +1899,20 @@
     const v = await api(`/api/visits/${vid}`);
     const canEdit = can("edit");
     const reloadThis = () => openVisitDetails(vid, onRefresh);
-    const reportsList = v.report_links || v.reports || [];
-    const relatedList = v.related_links || v.related || [];
+    const allRecs = v.records || [];
+    const reportsList = allRecs.filter((r) => (r.roles || []).includes("success_report"));
+    const relatedList = allRecs.filter((r) => (r.roles || []).includes("related"));
 
-    openModal(`تفاصيل الزيارة — ${v.company_name || `#${vid}`}`, `
+    openModal(`تفاصيل الزيارة — ${v.company || v.company_name || `#${vid}`}`, `
       <div class="form-stack">
         <div class="form-grid">
-          <div><span class="muted">الشركة:</span> <strong>${esc(v.company_name || "—")}</strong></div>
-          <div><span class="muted">نوع الزيارة:</span> <strong>${esc(v.visit_type_name || "—")}</strong></div>
+          <div><span class="muted">الشركة:</span> <strong>${esc(v.company || v.company_name || "—")}</strong></div>
+          <div><span class="muted">نوع الزيارة:</span> <strong>${esc(v.visit_type || v.visit_type_name || "—")}</strong></div>
+          <div><span class="muted">الموضوع:</span> <strong>${esc(v.subject || "—")}</strong></div>
           <div><span class="muted">من:</span> <strong>${esc(v.start_date)}</strong></div>
           <div><span class="muted">إلى:</span> <strong>${esc(v.end_date)}</strong></div>
-          <div><span class="muted">المسؤول:</span> <strong>${esc(v.responsible_name || "—")}</strong></div>
-          <div><span class="muted">مسؤول التقرير:</span> <strong>${esc(v.report_owner_name || "—")}</strong></div>
+          <div><span class="muted">المسؤول:</span> <strong>${esc(v.responsible || v.responsible_name || "—")}</strong></div>
+          <div><span class="muted">مسؤول التقرير:</span> <strong>${esc(v.report_owner_text || v.report_owner_name || "—")}</strong></div>
           <div><span class="muted">الحالة:</span> <span class="badge ${v.state?.key === "completed" ? "badge-success" : v.state?.key === "needs_report" ? "badge-danger" : "badge-info"}">${esc(v.state?.label || "—")}</span></div>
         </div>
         ${v.notes ? `<div><span class="muted">ملاحظات:</span><div>${esc(v.notes)}</div></div>` : ""}
@@ -2011,10 +2018,12 @@
     ]);
     const today = new Date().toISOString().slice(0, 10);
     const v = existing || { start_date: today, end_date: today };
-    const tMap = v.targets || { branch: [], person: [], position: [] };
-    const selB = new Set((tMap.branch || []).map((x) => typeof x === "object" ? x.id : x));
-    const selP = new Set((tMap.person || []).map((x) => typeof x === "object" ? x.id : x));
-    const selPos = new Set((tMap.position || []).map((x) => typeof x === "object" ? x.id : x));
+    const tArr = Array.isArray(v.targets) ? v.targets : [];
+    const selB = new Set(tArr.filter((x) => x.type === "branch").map((x) => x.id));
+    const selP = new Set(tArr.filter((x) => x.type === "person").map((x) => x.id));
+    const selPos = new Set(tArr.filter((x) => x.type === "position").map((x) => x.id));
+    const curRoType = v.report_owner?.type || v.report_owner_type || "";
+    const curRoId = v.report_owner?.id || v.report_owner_id || null;
 
     openModal(vid ? "تعديل زيارة" : "إضافة زيارة جديدة", `
       <form id="visit-form" class="form-stack">
@@ -2048,9 +2057,9 @@
           <label class="field"><span>نوع مسؤول التقرير</span>
             <select name="report_owner_type" id="vf-ro-type">
               <option value="">— غير محدد —</option>
-              <option value="person" ${v.report_owner_type === "person" ? "selected" : ""}>شخص</option>
-              <option value="branch" ${v.report_owner_type === "branch" ? "selected" : ""}>فرع</option>
-              <option value="position" ${v.report_owner_type === "position" ? "selected" : ""}>عمل إضافي</option>
+              <option value="person" ${curRoType === "person" ? "selected" : ""}>شخص</option>
+              <option value="branch" ${curRoType === "branch" ? "selected" : ""}>فرع</option>
+              <option value="position" ${curRoType === "position" ? "selected" : ""}>عمل إضافي</option>
             </select>
           </label>
           <label class="field"><span>مسؤول تقرير النجاح</span>
@@ -2099,7 +2108,7 @@
       const arr = map[roType.value] || [];
       roId.innerHTML = `<option value="">— اختر —</option>` + arr.map((x) => `<option value="${x.id}" ${String(preselectId || "") === String(x.id) ? "selected" : ""}>${esc(x.name)}</option>`).join("");
     };
-    fillOwnerOpts(v.report_owner_id);
+    fillOwnerOpts(curRoId);
     roType.addEventListener("change", () => fillOwnerOpts(null));
     $("#btn-vf-cancel", modal).addEventListener("click", closeModal);
 
@@ -2262,7 +2271,7 @@
             ${rows.length ? rows.map((v) => `
               <tr>
                 <td><strong>${esc(v.name)}</strong></td>
-                <td>${esc(v.category_name || "—")}</td>
+                <td>${esc(v.category || v.category_name || "—")}</td>
                 <td>${esc(v.topic || "—")}</td>
                 <td>${esc(v.start_at)}</td>
                 <td>${esc(v.end_at)}</td>
@@ -2324,8 +2333,9 @@
       api("/api/lookups/branch?active_only=true"),
     ]);
     const ship = stRes.ship || {};
+    const sp = ship.period || ship.lifetime || ship;
     const personsData = stRes.persons || {};
-    const personRows = personsData.rows || [];
+    const personRows = personsData.persons || personsData.rows || [];
     const byCat = ship.by_category || [];
 
     root.innerHTML = `
@@ -2361,9 +2371,9 @@
       </form>
 
       <div class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-label">إجمالي الطلعات</div><div class="kpi-value">${esc(ship.count ?? ship.total_voyages ?? 0)}</div></div>
-        <div class="kpi-card success"><div class="kpi-label">إجمالي ساعات الإبحار</div><div class="kpi-value">${esc(ship.hours ?? ship.total_hours ?? 0)} س</div></div>
-        <div class="kpi-card success"><div class="kpi-label">إجمالي الأميال البحرية</div><div class="kpi-value">${esc(ship.miles ?? ship.total_miles ?? 0)} ميل</div></div>
+        <div class="kpi-card"><div class="kpi-label">إجمالي الطلعات</div><div class="kpi-value">${esc(sp.count ?? 0)}</div></div>
+        <div class="kpi-card success"><div class="kpi-label">إجمالي ساعات الإبحار</div><div class="kpi-value">${esc(sp.hours ?? 0)} س</div></div>
+        <div class="kpi-card success"><div class="kpi-label">إجمالي الأميال البحرية</div><div class="kpi-value">${esc(sp.miles ?? 0)} ميل</div></div>
         <div class="kpi-card"><div class="kpi-label">عدد الأفراد في الجدول</div><div class="kpi-value">${personRows.length}</div></div>
       </div>
 
@@ -2372,9 +2382,13 @@
           <h3 style="margin-top:0">إحصائيات السفينة حسب البند</h3>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>البند</th><th>عدد الطلعات</th><th>الساعات</th><th>الأميال</th></tr></thead>
+              <thead><tr><th>البند</th><th>عدد الطلعات</th></tr></thead>
               <tbody>
-                ${byCat.map((c) => `<tr><td><strong>${esc(c.name || c.category || "—")}</strong></td><td>${esc(c.count ?? 0)}</td><td>${esc(c.hours ?? 0)}</td><td>${esc(c.miles ?? 0)}</td></tr>`).join("")}
+                ${byCat.map((c) => {
+                  const cname = Array.isArray(c) ? c[0] : (c.name || c.category || "—");
+                  const ccnt = Array.isArray(c) ? c[1] : (c.count ?? 0);
+                  return `<tr><td><strong>${esc(cname)}</strong></td><td>${esc(ccnt)}</td></tr>`;
+                }).join("")}
               </tbody>
             </table>
           </div>
@@ -2390,8 +2404,8 @@
               ${personRows.length ? personRows.map((pr) => `
                 <tr>
                   <td><strong>${esc(pr.label || pr.name || "—")}</strong></td>
-                  <td>${esc(pr.branch_name || pr.branch || "—")}</td>
-                  <td>${esc(pr.voyages ?? pr.count ?? 0)}</td>
+                  <td>${esc(pr.branch || pr.branch_name || "—")}</td>
+                  <td>${esc(pr.count ?? 0)}</td>
                   <td>${esc(pr.hours ?? 0)}</td>
                   <td>${esc(pr.miles ?? 0)}</td>
                   <td>
@@ -2429,13 +2443,17 @@
     const members = v.members || [];
     const memberIds = new Set(members.map((m) => m.person_id || m.id));
     const linksObj = v.links || {};
-    const linkedRecs = linksObj.related || linksObj.links || [];
+    const linkedRecs = [
+      ...(linksObj.correspondence || []),
+      ...(linksObj.signal || []),
+      ...(linksObj.related || []),
+    ];
     const repRec = linksObj.report || null;
 
     openModal(`تفاصيل الطلعة — ${v.name}`, `
       <div class="form-stack">
         <div class="form-grid">
-          <div><span class="muted">البند:</span> <strong>${esc(v.category_name || "—")}</strong></div>
+          <div><span class="muted">البند:</span> <strong>${esc(v.category || v.category_name || "—")}</strong></div>
           <div><span class="muted">الموضوع:</span> <strong>${esc(v.topic || "—")}</strong></div>
           <div><span class="muted">البداية:</span> <strong>${esc(v.start_at)}</strong></div>
           <div><span class="muted">النهاية:</span> <strong>${esc(v.end_at)}</strong></div>
@@ -3200,7 +3218,8 @@
         const inspectFd = new FormData();
         inspectFd.append("file", file);
         const info = await api("/api/backup/inspect", { method: "POST", body: inspectFd });
-        const summary = `ملف النسخة سليم (${file.name}).\nإصدار القاعدة: ${info.schema_version ?? "—"} • مرفقات: ${info.attachments_count ?? info.files_count ?? 0}.\nتحذير: الاستعادة ستستبدل البيانات الحالية بالكامل. هل تريد المتابعة؟`;
+        const recs = info.records || {};
+        const summary = `ملف النسخة سليم (${file.name}).\nإصدار القاعدة: ${info.schema_version ?? "—"} • مكاتبات: ${recs.correspondence ?? 0} • إشارات: ${recs.signals ?? 0} • مستخدمون: ${recs.users ?? 0} • مرفقات مضمّنة: ${info.includes_files ? "نعم" : "لا"}.\nتحذير: الاستعادة ستستبدل البيانات الحالية بالكامل. هل تريد المتابعة؟`;
         if (!(await confirmAction(summary))) { e.target.value = ""; return; }
         const fd = new FormData();
         fd.append("file", file);
