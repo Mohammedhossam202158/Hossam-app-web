@@ -846,4 +846,49 @@ body {
   .dash-alerts-grid { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
 }
 
+@media (max-width: 900px) {
+  .sidebar { width: 200px; }
+  .content { padding: 12px; }
+  .dash-hero-grid { grid-template-columns: 1fr; }
+}
+
+/* Print Stylesheet (@media print) */
+@media print {
+  body { background: #fff !important; color: #000 !important; }
+  .sidebar,
+  .topbar,
+  .no-print,
+  .actions-row,
+  .filter-bar,
+  .adv-filters,
+  .filter-chips,
+  .dash-seg-bar,
+  .seen-bar,
+  .bulk-bar,
+  #toast-container,
+  #modal-backdrop,
+  #auth-screen {
+    display: none !important;
+  }
+  #app-shell,
+  .main-area,
+  .content {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+  .card, .table-wrap {
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    break-inside: avoid;
+  }
+  table { font-size: 11px !important; }
+  th, td { border: 1px solid #cbd5e1 !important; padding: 6px 8px !important; }
+  tr { break-inside: avoid; }
+}
+
 

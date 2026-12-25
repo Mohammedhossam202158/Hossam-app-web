@@ -2,7 +2,7 @@
 
 > **آخر تحديث:** 2026-12-25  
 > **الفرع النشط:** `main` (`https://github.com/Mohammedhossam202158/Hossam-app-web`)  
-> **آخر Commit قبل هذا التحديث:** `f57d42d`
+> **آخر Commit قبل هذا التحديث:** `ced6832`
 
 ---
 
@@ -64,10 +64,14 @@
     - **طلعات الإبحار:** إضافة فلاتر `person_id` و`report` و`crew` و`data_state` و`date_from`/`date_to`، وحساب وعرض تنبيهات البيانات (`data_warnings`) في بطاقات وتفاصيل الطلعات في كلا الخادمين والواجهة.
     - **إدارة القوائم والطاقم:** إضافة `crew_category` (ضباط/أفراد/درجات أخرى) وإصلاح قيمة `pool` (`main` بدلاً من `office`) ودعم `in_both` وإضافة مسار `GET /api/lookups/{kind}/{item_id}/usage` لعرض السجلات المرتبطة بالعنصر.
     - **النسخ الاحتياطي:** إضافة `auto_backup_dir` في `/api/backup/info` ومسار `PUT /api/backup/auto-dir` مع نموذج تعديل المسار في `renderBackupPage`.
-12. **الموجة 4 من خطة التطابق الكامل (التطابق الأمني الكامل في خادم AI Studio `server.ts` و`src/server/*`)**:
+12. **الموجة 4 من خطة التطابق الكامل (التطابق الأمني الكامل في خادم AI Studio `server.ts` و`src/server/*`)** (`ced6832`):
     - تنفيذ تشفير وفك تشفير `.csbak` بـ `AES-256-GCM` + `PBKDF2-SHA256 (300k)` (`CSBAK1`) في `src/server/store.ts` بـ `node:crypto` (متوافق بايت-ببايت مع `app/crypto_utils.py` وتم اختباره بالتشفير المتبادل Python ↔ Node.js).
     - تنفيذ سلسلة توقيع `HMAC-SHA256` حقيقية لسجل التدقيق (`audit_chain`) وربط `GET /api/audit/verify` بـ `store.verifyAuditChain()`.
     - إضافة العلامة المائية `.dlp-watermark` وختم `.dlp-stamp` لتقارير المتابعة والطاقم (HTML/PDF/Word) في `src/server/reports.ts`.
+13. **الموجتان 5 و6 (الطباعة + تنبيه الخمول + التحديث الذكي + اختبارات الاعتماد النهائية)**:
+    - إضافة أنماط الطباعة الشاملة `@media print` وتجاوب الشاشات الصغيرة (`max-width: 900px`) في `web/static/styles.css`.
+    - إضافة نافذة تنبيه خمول الجلسة (عند 28 دقيقة مع زر متابعة الجلسة/تسجيل الخروج)، والتحديث التلقائي الذكي كل 45 ثانية مع حفظ موضع التمرير وإيقافه عند فتح النوافذ أو الكتابة، واختصارات لوحة المفاتيح (`Esc` لإغلاق النوافذ، `/` للتركيز في البحث) في `web/static/app.js`.
+    - إضافة اختبار الاعتماد الشامل `test_13_waves_1_to_5_full_parity` في `tests/test_web_localhost.py`.
 
 ---
 
@@ -76,14 +80,14 @@
 - `npm run lint` (`tsc --noEmit`) ✅
 - التوافق التشفيري المتبادل `CSBAK1 AES-256-GCM` (`Python ↔ Node.js`) ✅
 - تطابق مسارات API بين `web/server.py` و `server.ts`: **97 / 97** (`Diff: 0`) ✅
-- اختبارات Python الأساسية (`test_web_localhost`, `test_security_hardening`, `test_phase9_notifications_backup`, `test_phase10_tables_ordering`, `test_desktop_gc_stability`): **38 / 38 ناجحة** ✅
+- اختبارات Python الأساسية (`test_web_localhost`, `test_security_hardening`, `test_phase9_notifications_backup`, `test_phase10_tables_ordering`, `test_desktop_gc_stability`): **39 / 39 ناجحة** ✅
 - اختبارات الديسكتوب المحدّثة (`test_view_as_account`, `test_topbar_design`, `test_phase8_review`, `test_phase7_collect`, `test_p1_distribution_auto`): **ناجحة بالكامل** ✅
 
 ---
 
 ## 4. الخطوة التالية (المرحلة القادمة)
-- **الموجة 5:** الطباعة (`@media print`) + تنبيه انتهاء الجلسة بالخمول (Idle Warning Modal) + التحديث التلقائي الذكي (كل 45 ث مع حفظ حالة الفتح والتمرير) + نافذة تفاصيل تنبيهات ارتباط الحساب + اختصارات لوحة المفاتيح (`Esc` / `/`).
-- **الموجة 6:** الفحص الحي الشامل النهائي + اختبارات آلية للميزات الجديدة + جاهزية بناء EXE.
+- **كل الموجات الست (Waves 1–6) مكتملة ومرفوعة على `main` 100%!**
+- على جهاز المستخدم: تشغيل `update_and_run_desktop.bat` أو `update_and_run_lan_https_server.bat` لسحب التحديثات وتشغيل النظام، أو `build_exe.bat` لإنتاج النسخة المحمولة EXE.
 
 ---
 

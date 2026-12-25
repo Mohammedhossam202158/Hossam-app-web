@@ -141,15 +141,81 @@
     await loadView(state.view);
 
     if (!state.pollTimer) {
+      state.lastActivity = Date.now();
+      state.idleWarned = false;
+      const touchActivity = () => { state.lastActivity = Date.now(); };
+      if (!state._activityBound) {
+        state._activityBound = true;
+        ["mousemove", "keydown", "click", "scroll", "touchstart"].forEach((ev) => {
+          document.addEventListener(ev, touchActivity, { passive: true });
+        });
+        document.addEventListener("keydown", (e) => {
+          const modalOpen = !$("#modal-backdrop")?.classList.contains("hidden");
+          if (e.key === "Escape" && modalOpen) {
+            e.preventDefault();
+            closeModal();
+            return;
+          }
+          if (e.key === "/" && !modalOpen && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            const tag = (document.activeElement?.tagName || "").toLowerCase();
+            if (tag === "input" || tag === "textarea" || tag === "select") return;
+            const searchEl = $("#view-root input[type='search'], #view-root input[name='text']");
+            if (searchEl) {
+              e.preventDefault();
+              searchEl.focus();
+              searchEl.select?.();
+            }
+          }
+        });
+      }
       state.pollTimer = setInterval(async () => {
         try {
+          const idleMs = Date.now() - (state.lastActivity || Date.now());
+          const modalOpen = !$("#modal-backdrop")?.classList.contains("hidden");
+          // Warn at 28 minutes of inactivity (2 min before 30-min server idle timeout)
+          if (idleMs >= 28 * 60 * 1000 && !state.idleWarned && !modalOpen) {
+            state.idleWarned = true;
+            openModal("⏳ تنبيه خمول الجلسة", `
+              <div class="form-stack">
+                <p style="margin:0;font-size:14px">لم يُسجَّل أي نشاط منذ 28 دقيقة. ستنتهي جلستك تلقائياً خلال دقيقتين حمايةً للبيانات.</p>
+                <div class="actions-row" style="justify-content:flex-end">
+                  <button type="button" id="btn-idle-logout" class="btn btn-danger-outline">تسجيل الخروج الآن</button>
+                  <button type="button" id="btn-idle-stay" class="btn btn-primary">متابعة الجلسة</button>
+                </div>
+              </div>
+            `);
+            $("#btn-idle-stay", modal)?.addEventListener("click", async () => {
+              state.lastActivity = Date.now();
+              state.idleWarned = false;
+              closeModal();
+              try { await api("/api/bootstrap"); } catch {}
+              toast("تم تجديد الجلسة بنجاح.", "success");
+            });
+            $("#btn-idle-logout", modal)?.addEventListener("click", async () => {
+              closeModal();
+              try { await api("/api/auth/logout", { method: "POST" }); } catch {}
+              setToken("");
+              location.reload();
+            });
+            return;
+          }
+
           const b = await api("/api/bootstrap");
           if (b.authenticated) {
             state.boot.unread_notifications = b.unread_notifications;
             updateNotifBadge();
+            // Soft auto-refresh read-only live views when no modal is open & no field is focused
+            const tag = (document.activeElement?.tagName || "").toLowerCase();
+            const typing = tag === "input" || tag === "textarea" || tag === "select";
+            if (!modalOpen && !typing && ["dashboard", "followup", "distribution", "notifications"].includes(state.view)) {
+              const scroller = $(".content") || document.scrollingElement;
+              const prevScroll = scroller ? scroller.scrollTop : 0;
+              await loadView(state.view);
+              if (scroller) scroller.scrollTop = prevScroll;
+            }
           }
         } catch (_) { /* ignore transient */ }
-      }, 30000);
+      }, 45000);
     }
   }
 

@@ -643,6 +643,80 @@ class TestLocalhostWeb(unittest.TestCase):
         )
         self.assertIn("سري — للاستخدام الداخلي فقط", c_html)
 
+    def test_13_waves_1_to_5_full_parity(self):
+        # Wave 1: duplicate check + code + response_required filter + review summary
+        e1 = self.client.post("/api/lookups/entity", json={"name": "جهة موجة 1"}).json()["id"]
+        c_res = self.client.post("/api/records/correspondence", json={
+            "type": "وارد",
+            "number": "W1-900",
+            "code": "COD-900",
+            "title": "مكاتبة فحص الموجة الأولى",
+            "date": "2026-12-20",
+            "origin_entity_id": e1,
+            "response_required": True,
+            "new_links": [{"name": "w1.pdf", "link": "https://example.local/w1.pdf"}],
+        })
+        self.assertEqual(c_res.status_code, 200, c_res.text)
+        cid = c_res.json()["id"]
+
+        det = self.client.get(f"/api/records/correspondence/{cid}")
+        self.assertEqual(det.status_code, 200, det.text)
+        self.assertEqual(det.json()["code"], "COD-900")
+        self.assertIn("review", det.json())
+
+        dup = self.client.get("/api/records/correspondence/check-duplicate?ctype=وارد&number=W1-900")
+        self.assertEqual(dup.status_code, 200, dup.text)
+        self.assertTrue(any(d["id"] == cid for d in dup.json()["duplicates"]))
+
+        req_flt = self.client.get("/api/records/correspondence?response_required=true")
+        self.assertEqual(req_flt.status_code, 200, req_flt.text)
+        self.assertTrue(any(r["id"] == cid for r in req_flt.json()["rows"]))
+
+        # Wave 2: followup Excel export + view_as field in /api/followup
+        fu = self.client.get("/api/followup")
+        self.assertEqual(fu.status_code, 200, fu.text)
+        self.assertIn("view_as", fu.json())
+
+        fu_xl = self.client.get("/api/followup/export-excel?tab=all")
+        self.assertEqual(fu_xl.status_code, 200, fu_xl.text)
+        self.assertIn("spreadsheetml", fu_xl.headers.get("content-type", ""))
+
+        # Wave 3: visits extended filters, voyages warnings/filters, lookup usage, auto_backup_dir
+        vis = self.client.get("/api/visits?scope=general")
+        self.assertEqual(vis.status_code, 200, vis.text)
+
+        voy = self.client.get("/api/voyages?date_from=2026-01-01&date_to=2026-12-31")
+        self.assertEqual(voy.status_code, 200, voy.text)
+        for vrow in voy.json()["rows"]:
+            self.assertIn("warnings", vrow)
+
+        usg = self.client.get(f"/api/lookups/entity/{e1}/usage")
+        self.assertEqual(usg.status_code, 200, usg.text)
+        self.assertIn("usage", usg.json())
+
+        binfo = self.client.get("/api/backup/info")
+        self.assertEqual(binfo.status_code, 200, binfo.text)
+        self.assertIn("auto_backup_dir", binfo.json()["paths"])
+
+        with tempfile.TemporaryDirectory(prefix="corr_autobak_") as td:
+            adir = self.client.put("/api/backup/auto-dir", json={"path": td})
+            self.assertEqual(adir.status_code, 200, adir.text)
+            self.assertTrue(adir.json()["ok"])
+
+        # Wave 4 & 5 static guards: TS AES-256-GCM + audit_chain + DLP + @media print + UX helpers
+        root = Path(__file__).resolve().parent.parent
+        ts_store = (root / "src" / "server" / "store.ts").read_text(encoding="utf-8")
+        ts_rep = (root / "src" / "server" / "reports.ts").read_text(encoding="utf-8")
+        css_src = (root / "web" / "static" / "styles.css").read_text(encoding="utf-8")
+        js_src = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("export function encryptBackupBytes", ts_store)
+        self.assertIn("verifyAuditChain()", ts_store)
+        self.assertIn("dlp-watermark", ts_rep)
+        self.assertIn("@media print", css_src)
+        self.assertIn("function openRecordAttachments", js_src)
+        self.assertIn("function renderViewAsBannerHtml", js_src)
+        self.assertIn("تنبيه خمول الجلسة", js_src)
+
 
 if __name__ == "__main__":
     unittest.main()
