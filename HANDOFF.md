@@ -2,7 +2,7 @@
 
 > **آخر تحديث:** 2026-12-25  
 > **الفرع النشط:** `main` (`https://github.com/Mohammedhossam202158/Hossam-app-web`)  
-> **آخر Commit قبل هذا التحديث:** `95f6fd3`
+> **آخر Commit قبل هذا التحديث:** `f57d42d`
 
 ---
 
@@ -59,17 +59,22 @@
     - إضافة `GET /api/followup/export-excel` في `web/server.py` و`server.ts`.
     - إرجاع `view_as` في `/api/followup` و`/api/distribution` وتعطيل التصدير والتقرير والتأكيد تلقائياً أثناء وضع «عرض حساب شخص» في كلا الخادمين.
     - إضافة شريط `ViewAsBanner` (`renderViewAsBannerHtml`) مع زر `إنهاء العرض` في مركز المتابعة والتوزيعات الإلكترونية، وتضمين `renderDistribution` الموحّد داخل تبويب التوزيعات بمركز المتابعة، وتفعيل الضغط المزدوج لفتح المرفق في صفوف المتابعة والمكتملة.
-11. **الموجة 3 من خطة التطابق الكامل (الزيارات + طلعات الإبحار + القوائم والطاقم + مجلد النسخ الأسبوعي)**:
+11. **الموجة 3 من خطة التطابق الكامل (الزيارات + طلعات الإبحار + القوائم والطاقم + مجلد النسخ الأسبوعي)** (`f57d42d`):
     - **الزيارات:** إضافة فلاتر `responsible_id` و`branch_id` و`department_id` و`scope` وإصلاح قيم فلتر التقرير (`with`/`without`)، وإضافة «الأقسام» كأهداف ومسؤول تقرير داخل نموذج الزيارة (`openVisitForm`).
     - **طلعات الإبحار:** إضافة فلاتر `person_id` و`report` و`crew` و`data_state` و`date_from`/`date_to`، وحساب وعرض تنبيهات البيانات (`data_warnings`) في بطاقات وتفاصيل الطلعات في كلا الخادمين والواجهة.
     - **إدارة القوائم والطاقم:** إضافة `crew_category` (ضباط/أفراد/درجات أخرى) وإصلاح قيمة `pool` (`main` بدلاً من `office`) ودعم `in_both` وإضافة مسار `GET /api/lookups/{kind}/{item_id}/usage` لعرض السجلات المرتبطة بالعنصر.
     - **النسخ الاحتياطي:** إضافة `auto_backup_dir` في `/api/backup/info` ومسار `PUT /api/backup/auto-dir` مع نموذج تعديل المسار في `renderBackupPage`.
+12. **الموجة 4 من خطة التطابق الكامل (التطابق الأمني الكامل في خادم AI Studio `server.ts` و`src/server/*`)**:
+    - تنفيذ تشفير وفك تشفير `.csbak` بـ `AES-256-GCM` + `PBKDF2-SHA256 (300k)` (`CSBAK1`) في `src/server/store.ts` بـ `node:crypto` (متوافق بايت-ببايت مع `app/crypto_utils.py` وتم اختباره بالتشفير المتبادل Python ↔ Node.js).
+    - تنفيذ سلسلة توقيع `HMAC-SHA256` حقيقية لسجل التدقيق (`audit_chain`) وربط `GET /api/audit/verify` بـ `store.verifyAuditChain()`.
+    - إضافة العلامة المائية `.dlp-watermark` وختم `.dlp-stamp` لتقارير المتابعة والطاقم (HTML/PDF/Word) في `src/server/reports.ts`.
 
 ---
 
 ## 3. حالة الاختبارات الحالية
 - `node --check web/static/app.js` ✅
 - `npm run lint` (`tsc --noEmit`) ✅
+- التوافق التشفيري المتبادل `CSBAK1 AES-256-GCM` (`Python ↔ Node.js`) ✅
 - تطابق مسارات API بين `web/server.py` و `server.ts`: **97 / 97** (`Diff: 0`) ✅
 - اختبارات Python الأساسية (`test_web_localhost`, `test_security_hardening`, `test_phase9_notifications_backup`, `test_phase10_tables_ordering`, `test_desktop_gc_stability`): **38 / 38 ناجحة** ✅
 - اختبارات الديسكتوب المحدّثة (`test_view_as_account`, `test_topbar_design`, `test_phase8_review`, `test_phase7_collect`, `test_p1_distribution_auto`): **ناجحة بالكامل** ✅
@@ -77,8 +82,8 @@
 ---
 
 ## 4. الخطوة التالية (المرحلة القادمة)
-- **الموجة 4:** التطابق الأمني الكامل في خادم AI Studio (`server.ts` + `src/server/*`): تشفير `.csbak` بـ AES-256-GCM، سلسلة توقيع `audit_chain` + `/api/audit/verify` الحقيقي، وختم DLP في تقارير HTML/Word.
-- ثم **الموجتان 5–6:** الطباعة (`@media print`) + تنبيه الخمول + التحديث التلقائي الذكي + اختصارات لوحة المفاتيح ← الفحص الحي النهائي.
+- **الموجة 5:** الطباعة (`@media print`) + تنبيه انتهاء الجلسة بالخمول (Idle Warning Modal) + التحديث التلقائي الذكي (كل 45 ث مع حفظ حالة الفتح والتمرير) + نافذة تفاصيل تنبيهات ارتباط الحساب + اختصارات لوحة المفاتيح (`Esc` / `/`).
+- **الموجة 6:** الفحص الحي الشامل النهائي + اختبارات آلية للميزات الجديدة + جاهزية بناء EXE.
 
 ---
 

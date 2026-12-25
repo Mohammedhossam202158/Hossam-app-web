@@ -232,6 +232,8 @@ export interface AuditEntry {
   entity_id: number | null;
   details: string;
   read_by: number[];
+  prev_hash?: string;
+  sig?: string;
 }
 
 export interface FavoriteMark {
@@ -265,6 +267,54 @@ export const STORE_PATH = path.join(DATA_DIR, 'store.json');
 export const ATTACH_DIR = path.join(DATA_DIR, 'attachments');
 
 const PBKDF2_ITERS = 100_000;
+const BACKUP_MAGIC = Buffer.from([0x43, 0x53, 0x42, 0x41, 0x4b, 0x31, 0x00, 0x01]); // "CSBAK1\x00\x01"
+const BACKUP_KDF_ITERS = 300_000;
+const MIN_BACKUP_PASS_LEN = 8;
+
+export function isEncryptedBackup(buf: Buffer): boolean {
+  return Buffer.isBuffer(buf) && buf.length >= BACKUP_MAGIC.length && buf.subarray(0, BACKUP_MAGIC.length).equals(BACKUP_MAGIC);
+}
+
+export function encryptBackupBytes(plainZip: Buffer, password: string): Buffer {
+  const pwd = (password || '').trim();
+  if (pwd.length < MIN_BACKUP_PASS_LEN) {
+    throw new AppError(`كلمة مرور تشفير النسخة الاحتياطية يجب ألا تقل عن ${MIN_BACKUP_PASS_LEN} أحرف.`);
+  }
+  const salt = crypto.randomBytes(16);
+  const nonce = crypto.randomBytes(12);
+  const key = crypto.pbkdf2Sync(pwd, salt, BACKUP_KDF_ITERS, 32, 'sha256');
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, nonce);
+  cipher.setAAD(BACKUP_MAGIC);
+  const enc = Buffer.concat([cipher.update(plainZip), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([BACKUP_MAGIC, salt, nonce, enc, tag]);
+}
+
+export function decryptBackupBytes(blob: Buffer, password: string): Buffer {
+  if (!isEncryptedBackup(blob)) return blob;
+  if (blob.length < BACKUP_MAGIC.length + 16 + 12 + 16) {
+    throw new AppError('ملف النسخة الاحتياطية المشفّرة تالف أو غير مكتمل.');
+  }
+  const pwd = (password || '').trim();
+  if (!pwd) {
+    throw new AppError('هذه النسخة الاحتياطية مشفّرة. أدخل كلمة مرور فك التشفير أولاً.');
+  }
+  const off = BACKUP_MAGIC.length;
+  const salt = blob.subarray(off, off + 16);
+  const nonce = blob.subarray(off + 16, off + 28);
+  const ctAndTag = blob.subarray(off + 28);
+  const ct = ctAndTag.subarray(0, ctAndTag.length - 16);
+  const tag = ctAndTag.subarray(ctAndTag.length - 16);
+  const key = crypto.pbkdf2Sync(pwd, salt, BACKUP_KDF_ITERS, 32, 'sha256');
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
+    decipher.setAAD(BACKUP_MAGIC);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ct), decipher.final()]);
+  } catch {
+    throw new AppError('كلمة مرور النسخة الاحتياطية غير صحيحة أو الملف تعرّض للتعديل.');
+  }
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16);
@@ -384,8 +434,27 @@ class DataStore {
     return user;
   }
 
+  private auditHmacKey(): Buffer {
+    const keyPath = path.join(DATA_DIR, 'audit_hmac.key');
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    if (fs.existsSync(keyPath)) {
+      const existing = fs.readFileSync(keyPath);
+      if (existing.length >= 32) return existing.subarray(0, 32);
+    }
+    const fresh = crypto.randomBytes(32);
+    fs.writeFileSync(keyPath, fresh, { mode: 0o600 });
+    return fresh;
+  }
+
+  private signAuditRow(entry: AuditEntry, prevHash: string): string {
+    const payload = `${entry.id}|${entry.timestamp}|${entry.username}|${entry.action}|${entry.entity}|${entry.entity_id ?? ''}|${entry.details}|${prevHash}`;
+    return crypto.createHmac('sha256', this.auditHmacKey()).update(payload, 'utf8').digest('hex');
+  }
+
   audit(user: User | null, action: string, entity: string, entityId: number | null, details: string): void {
-    this.data.audit.unshift({
+    const latestSigned = this.data.audit.find((a) => Boolean(a.sig));
+    const prevHash = latestSigned?.sig || 'GENESIS';
+    const entry: AuditEntry = {
       id: this.nextId(),
       timestamp: nowIso(),
       username: user?.username || 'النظام',
@@ -394,10 +463,51 @@ class DataStore {
       entity_id: entityId,
       details,
       read_by: user ? [user.id] : [],
-    });
+      prev_hash: prevHash,
+    };
+    entry.sig = this.signAuditRow(entry, prevHash);
+    this.data.audit.unshift(entry);
     if (this.data.audit.length > 2000) {
       this.data.audit.length = 2000;
     }
+  }
+
+  verifyAuditChain(): {
+    ok: boolean;
+    total_audit_rows: number;
+    chained_rows: number;
+    verified_rows: number;
+    issues_count: number;
+    issues: Array<{ audit_id: number; reason: string }>;
+  } {
+    const total = this.data.audit.length;
+    // Audit array is stored newest-first; verify oldest-to-newest
+    const chronological = [...this.data.audit].reverse();
+    const signed = chronological.filter((a) => Boolean(a.sig));
+    const issues: Array<{ audit_id: number; reason: string }> = [];
+    let verified = 0;
+    let expectedPrev = 'GENESIS';
+    for (const row of signed) {
+      const prev = row.prev_hash || 'GENESIS';
+      if (verified > 0 && prev !== expectedPrev) {
+        issues.push({ audit_id: row.id, reason: 'انقطاع سلسلة التوقيع (prev_hash غير مطابق)' });
+      }
+      const expectedSig = this.signAuditRow(row, prev);
+      if (row.sig !== expectedSig) {
+        issues.push({ audit_id: row.id, reason: 'توقيع HMAC غير مطابق (تعديل محتمل)' });
+      } else {
+        verified++;
+      }
+      expectedPrev = row.sig || expectedPrev;
+    }
+    return {
+      ok: issues.length === 0,
+      total_audit_rows: total,
+      chained_rows: signed.length,
+      verified_rows: verified,
+      issues_count: issues.length,
+      issues,
+    };
   }
 
   getLookupName(kind: LookupKind, id: number | null | undefined): string {

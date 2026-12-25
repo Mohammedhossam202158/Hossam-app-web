@@ -26,7 +26,10 @@ import {
   STATUSES,
   STORE_PATH,
   VIEW_MODE_LABELS,
+  decryptBackupBytes,
+  encryptBackupBytes,
   hashPassword,
+  isEncryptedBackup,
   store,
   validatePassword,
   verifyPassword,
@@ -2107,15 +2110,7 @@ app.get('/api/audit', (req, res) => {
 
 app.get('/api/audit/verify', (req, res) => {
   store.require(getAuth(req).currentUser, 'view_audit');
-  const total = store.data.audit.length;
-  res.json({
-    ok: true,
-    total_audit_rows: total,
-    chained_rows: total,
-    verified_rows: total,
-    issues_count: 0,
-    issues: [],
-  });
+  res.json(store.verifyAuditChain());
 });
 
 app.get('/api/audit/export-excel', (req, res) => {
@@ -2184,13 +2179,23 @@ app.post('/api/backup/inspect', uploadMem.single('file'), (req, res) => {
     store.require(getAuth(req).currentUser, 'restore');
   }
   if (!req.file) throw new AppError('لم يتم اختيار ملف النسخة الاحتياطية.');
-  res.json(store.inspectBackupZip(req.file.buffer));
+  let raw = req.file.buffer;
+  const encrypted = isEncryptedBackup(raw);
+  if (encrypted) {
+    const pwd = String(req.body?.password || '').trim();
+    if (!pwd) {
+      res.json({ encrypted: true, requires_password: true });
+      return;
+    }
+    raw = decryptBackupBytes(raw, pwd);
+  }
+  res.json({ ...store.inspectBackupZip(raw), encrypted });
 });
 
 app.post('/api/backup/weekly-now', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'backup');
   const buf = store.createQuickBackupZip(me, true);
-  const bakDir = path.join(DATA_DIR, 'backups');
+  const bakDir = customAutoBackupDir || path.join(DATA_DIR, 'backups');
   fs.mkdirSync(bakDir, { recursive: true });
   const filename = `weekly_backup_${todayIso()}.zip`;
   const outPath = path.join(bakDir, filename);
@@ -2200,11 +2205,19 @@ app.post('/api/backup/weekly-now', (req, res) => {
 
 app.post('/api/backup/quick', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'backup');
-  const includeFiles = req.query.include_files !== 'false';
-  const buf = store.createQuickBackupZip(me, includeFiles);
+  const includeFiles = req.query.include_files !== 'false' && req.body?.include_files !== false;
+  const password = String(req.body?.password || req.query.password || '').trim();
+  const zipBuf = store.createQuickBackupZip(me, includeFiles);
+  if (password) {
+    const encBuf = encryptBackupBytes(zipBuf, password);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="backup_${todayIso()}.csbak"`);
+    res.send(encBuf);
+    return;
+  }
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', `attachment; filename="backup_${todayIso()}.zip"`);
-  res.send(buf);
+  res.send(zipBuf);
 });
 
 app.post('/api/backup/restore', uploadMem.single('file'), (req, res) => {
@@ -2213,7 +2226,12 @@ app.post('/api/backup/restore', uploadMem.single('file'), (req, res) => {
     ? ({ id: 0, username: 'firstrun', full_name: 'First Run', role: 'admin', is_active: true, password_hash: '', person_id: null, branch_id: null } as unknown as User)
     : store.require(getAuth(req).currentUser, 'restore');
   if (!req.file) throw new AppError('لم يتم اختيار ملف النسخة الاحتياطية.');
-  const result = store.restoreFromBackupZip(me, req.file.buffer);
+  let raw = req.file.buffer;
+  if (isEncryptedBackup(raw)) {
+    const pwd = String(req.body?.password || '').trim();
+    raw = decryptBackupBytes(raw, pwd);
+  }
+  const result = store.restoreFromBackupZip(me, raw);
   res.json({ ok: true, result });
 });
 

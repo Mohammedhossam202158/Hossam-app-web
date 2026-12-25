@@ -292,7 +292,8 @@ export function buildFollowupData(user: User, viewAsId: number | null) {
   return { pending, done };
 }
 
-export function printableHtmlWrapper(innerHtml: string, title: string, forWord = false): string {
+export function printableHtmlWrapper(innerHtml: string, title: string, forWord = false, issuer = ''): string {
+  const stampText = `سري — للاستخدام الداخلي فقط | أصدره: ${issuer || 'النظام'} | ${todayIso()}`;
   const toolbar = forWord
     ? ''
     : `<div class="no-print" style="position:sticky;top:0;z-index:99;background:#0f172a;color:#fff;padding:10px 18px;display:flex;gap:10px;align-items:center;justify-content:space-between;font-family:Cairo,Tahoma,sans-serif;direction:rtl">
@@ -302,6 +303,9 @@ export function printableHtmlWrapper(innerHtml: string, title: string, forWord =
           <button onclick="window.close()" style="background:#334155;color:#fff;border:0;border-radius:8px;padding:8px 14px;cursor:pointer;font-family:inherit">إغلاق</button>
         </div>
       </div>`;
+  const watermark = forWord
+    ? ''
+    : `<div class="dlp-watermark" aria-hidden="true">${escapeHtml(stampText)}</div>`;
 
   return `<!doctype html>
 <html lang="ar" dir="rtl">
@@ -310,19 +314,22 @@ export function printableHtmlWrapper(innerHtml: string, title: string, forWord =
 <title>${escapeHtml(title)}</title>
 <style>
   body { font-family: "Cairo", "Segoe UI", Tahoma, sans-serif; direction: rtl; color: #0f172a; margin: 0; background: #fff; }
-  .sheet { padding: 24px; max-width: 1050px; margin: 0 auto; }
+  .sheet { padding: 24px; max-width: 1050px; margin: 0 auto; position: relative; z-index: 1; }
   h1 { margin: 0 0 6px; font-size: 20px; color: #0f2942; }
   .meta { color: #64748b; font-size: 13px; margin-bottom: 18px; }
   table { width: 100%; border-collapse: collapse; margin-bottom: 20px; font-size: 13px; }
   th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: right; }
   th { background: #f1f5f9; color: #0f2942; font-weight: 700; }
   h2 { font-size: 15px; color: #1e3a5f; margin: 18px 0 8px; }
+  .dlp-watermark { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; z-index: 0; font-size: 28px; font-weight: 700; color: rgba(15, 41, 66, 0.06); transform: rotate(-28deg); white-space: nowrap; }
+  .dlp-stamp { margin-top: 24px; padding-top: 8px; border-top: 1px dashed #cbd5e1; color: #64748b; font-size: 11px; text-align: center; }
   @media print { .no-print { display: none !important; } }
 </style>
 </head>
 <body>
 ${toolbar}
-<div class="sheet">${innerHtml}</div>
+${watermark}
+<div class="sheet">${innerHtml}<div class="dlp-stamp">${escapeHtml(stampText)}</div></div>
 </body>
 </html>`;
 }
@@ -409,7 +416,7 @@ export function buildFollowupReportHtml(user: User, viewAsId: number | null, for
     sections.push(`<p>لا توجد طلعات غير مكتملة.</p>`);
   }
 
-  return printableHtmlWrapper(sections.join('\n'), 'تقرير المتابعة الشامل', forWord);
+  return printableHtmlWrapper(sections.join('\n'), 'تقرير المتابعة الشامل', forWord, user.full_name || user.username);
 }
 
 export function buildCrewReportHtml(user: User, period = 'all', forWord = false): string {
@@ -487,7 +494,7 @@ export function buildCrewReportHtml(user: User, period = 'all', forWord = false)
     </table>
   `;
 
-  return printableHtmlWrapper(inner, 'تقرير إحصائيات طلعات الإبحار والطاقم', forWord);
+  return printableHtmlWrapper(inner, 'تقرير إحصائيات طلعات الإبحار والطاقم', forWord, user.full_name || user.username);
 }
 
 export function buildRecordsExcelBuffer(rows: Record<string, unknown>[], kind: RecordKind): Buffer {
