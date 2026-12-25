@@ -1,8 +1,8 @@
 # HANDOFF.md — حالة المشروع وملخص الاستلام المستمر
 
-> **آخر تحديث:** 2026-12-24  
+> **آخر تحديث:** 2026-12-25  
 > **الفرع النشط:** `main` (`https://github.com/Mohammedhossam202158/Hossam-app-web`)  
-> **آخر Commit قبل هذا التحديث:** `7817da2`
+> **آخر Commit قبل هذا التحديث:** `95f6fd3`
 
 ---
 
@@ -55,25 +55,30 @@
    - إضافة `GET /api/records/{kind}/check-duplicate` في `web/server.py` و`server.ts` + `store.ts`.
    - دعم `code`، `review` (تأكيد الاطلاع n/m)، `task_selection_present`/`response`، وفلتر `response_required` و`directed_entity_id` في كلا الخادمين.
    - استكمال `openRecordForm` في `web/static/app.js` بمهام العرض والرد (`pres_*` / `resp_*`)، الأقسام في التوزيعة (`target_department`)، الكود، تنبيه التكرار التلقائي، منع التاريخ المستقبلي (`max=today`)، سطر تأكيد الاطلاع، وزر `+ إضافة طلعة إبحار جديدة` في تفاصيل السجل، بالإضافة للفتح بالضغط المزدوج (`openRecordAttachments` / `RecordFilesDialog`) على صفوف الجدول.
-10. **الموجة 2 من خطة التطابق الكامل (مركز المتابعة + ViewAsBanner + توحيد التوزيعات)**:
-    - إضافة `GET /api/followup/export-excel` في `web/server.py` و`server.ts` (تطابق API: **95 / 95** مسار `/api/*`).
+10. **الموجة 2 من خطة التطابق الكامل (مركز المتابعة + ViewAsBanner + توحيد التوزيعات)** (`95f6fd3`):
+    - إضافة `GET /api/followup/export-excel` في `web/server.py` و`server.ts`.
     - إرجاع `view_as` في `/api/followup` و`/api/distribution` وتعطيل التصدير والتقرير والتأكيد تلقائياً أثناء وضع «عرض حساب شخص» في كلا الخادمين.
     - إضافة شريط `ViewAsBanner` (`renderViewAsBannerHtml`) مع زر `إنهاء العرض` في مركز المتابعة والتوزيعات الإلكترونية، وتضمين `renderDistribution` الموحّد داخل تبويب التوزيعات بمركز المتابعة، وتفعيل الضغط المزدوج لفتح المرفق في صفوف المتابعة والمكتملة.
+11. **الموجة 3 من خطة التطابق الكامل (الزيارات + طلعات الإبحار + القوائم والطاقم + مجلد النسخ الأسبوعي)**:
+    - **الزيارات:** إضافة فلاتر `responsible_id` و`branch_id` و`department_id` و`scope` وإصلاح قيم فلتر التقرير (`with`/`without`)، وإضافة «الأقسام» كأهداف ومسؤول تقرير داخل نموذج الزيارة (`openVisitForm`).
+    - **طلعات الإبحار:** إضافة فلاتر `person_id` و`report` و`crew` و`data_state` و`date_from`/`date_to`، وحساب وعرض تنبيهات البيانات (`data_warnings`) في بطاقات وتفاصيل الطلعات في كلا الخادمين والواجهة.
+    - **إدارة القوائم والطاقم:** إضافة `crew_category` (ضباط/أفراد/درجات أخرى) وإصلاح قيمة `pool` (`main` بدلاً من `office`) ودعم `in_both` وإضافة مسار `GET /api/lookups/{kind}/{item_id}/usage` لعرض السجلات المرتبطة بالعنصر.
+    - **النسخ الاحتياطي:** إضافة `auto_backup_dir` في `/api/backup/info` ومسار `PUT /api/backup/auto-dir` مع نموذج تعديل المسار في `renderBackupPage`.
 
 ---
 
 ## 3. حالة الاختبارات الحالية
 - `node --check web/static/app.js` ✅
 - `npm run lint` (`tsc --noEmit`) ✅
-- تطابق مسارات API بين `web/server.py` و `server.ts`: **95 / 95** (`Diff: 0`) ✅
+- تطابق مسارات API بين `web/server.py` و `server.ts`: **97 / 97** (`Diff: 0`) ✅
 - اختبارات Python الأساسية (`test_web_localhost`, `test_security_hardening`, `test_phase9_notifications_backup`, `test_phase10_tables_ordering`, `test_desktop_gc_stability`): **38 / 38 ناجحة** ✅
 - اختبارات الديسكتوب المحدّثة (`test_view_as_account`, `test_topbar_design`, `test_phase8_review`, `test_phase7_collect`, `test_p1_distribution_auto`): **ناجحة بالكامل** ✅
 
 ---
 
 ## 4. الخطوة التالية (المرحلة القادمة)
-- **الموجة 3:** الزيارات (فلاتر الفرع/القسم/النطاق + أقسام الزيارة) + طلعات الإبحار (فلاتر اكتمال الإبحار والفترة + `data_warnings`) + إدارة القوائم (`crew_category` و`in_both` و`lookup_usage`) + إعداد `auto_backup_dir`.
-- ثم **الموجات 4–6:** التطابق الأمني الكامل في `server.ts` ← الطباعة (`@media print`) وتنبيه الخمول والتحديث التلقائي ← الفحص الحي النهائي.
+- **الموجة 4:** التطابق الأمني الكامل في خادم AI Studio (`server.ts` + `src/server/*`): تشفير `.csbak` بـ AES-256-GCM، سلسلة توقيع `audit_chain` + `/api/audit/verify` الحقيقي، وختم DLP في تقارير HTML/Word.
+- ثم **الموجتان 5–6:** الطباعة (`@media print`) + تنبيه الخمول + التحديث التلقائي الذكي + اختصارات لوحة المفاتيح ← الفحص الحي النهائي.
 
 ---
 

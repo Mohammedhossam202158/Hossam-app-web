@@ -1254,10 +1254,26 @@ app.get('/api/visits', (req, res) => {
   const q = normalizeArabic(String(req.query.text || ''));
   const stateFilter = String(req.query.state || '');
   const companyFilter = req.query.company_id ? Number(req.query.company_id) : null;
+  const typeFilter = req.query.visit_type_id ? Number(req.query.visit_type_id) : null;
+  const respFilter = req.query.responsible_id ? Number(req.query.responsible_id) : null;
+  const branchFilter = req.query.branch_id ? Number(req.query.branch_id) : null;
+  const deptFilter = req.query.department_id ? Number(req.query.department_id) : null;
+  const scopeFilter = String(req.query.scope || '');
+  const reportFilter = String(req.query.report || '');
+  const dateFrom = String(req.query.date_from || '');
+  const dateTo = String(req.query.date_to || '');
   const rows = store.data.visits
     .filter((v) => !v.is_deleted && store.visitMatchesScope(v, scopeUser))
     .filter((v) => !companyFilter || v.company_id === companyFilter)
+    .filter((v) => !typeFilter || v.visit_type_id === typeFilter)
+    .filter((v) => !scopeFilter || (scopeFilter === 'general' ? v.is_general : !v.is_general))
+    .filter((v) => !dateFrom || (v.end_date || v.start_date) >= dateFrom)
+    .filter((v) => !dateTo || v.start_date <= dateTo)
     .map((v) => visitDetailDict(v))
+    .filter((v) => !respFilter || v.responsible_person_id === respFilter || (v.targets?.person || []).includes(respFilter))
+    .filter((v) => !branchFilter || (v.targets?.branch || []).includes(branchFilter))
+    .filter((v) => !deptFilter || (v.targets?.department || []).includes(deptFilter))
+    .filter((v) => !reportFilter || (reportFilter === 'with' ? v.records.some((r) => r.role === 'success_report') : !v.records.some((r) => r.role === 'success_report')))
     .filter((v) => !stateFilter || v.state.key === stateFilter)
     .filter((v) => !q || normalizeArabic(`${v.company_name} ${v.visit_type_name} ${v.subject} ${v.responsible_name} ${v.notes}`).includes(q))
     .sort((a, b) => b.start_date.localeCompare(a.start_date));
@@ -1505,18 +1521,56 @@ function voyageDetailDict(v: (typeof store.data.voyages)[number]) {
   };
 }
 
+function voyageDataWarnings(startAt: string, endAt: string, hours: number | null | undefined, miles: number | null | undefined): string[] {
+  const out: string[] = [];
+  if (hours === 0) out.push('ساعات الإبحار مسجّلة صفر.');
+  if (miles === 0) out.push('الأميال البحرية مسجّلة صفر.');
+  if (typeof hours === 'number' && typeof miles === 'number') {
+    if (hours > 0 && miles === 0) out.push('توجد ساعات إبحار مع أميال تساوي صفر.');
+    if (miles > 0 && hours === 0) out.push('توجد أميال بحرية مع ساعات تساوي صفر.');
+  }
+  if (typeof hours === 'number' && startAt && endAt) {
+    const s = Date.parse(startAt.replace(' ', 'T'));
+    const e = Date.parse(endAt.replace(' ', 'T'));
+    if (!Number.isNaN(s) && !Number.isNaN(e) && e > s) {
+      const durHours = (e - s) / 3600000;
+      if (hours > durHours + 0.5) out.push(`ساعات الإبحار (${hours}) أكبر من مدة الطلعة (${durHours.toFixed(1)} س).`);
+    }
+  }
+  return out;
+}
+
 app.get('/api/voyages', (req, res) => {
   const me = store.require(getAuth(req).currentUser, 'view');
   const scopeUser = store.effectiveTargetUser(me, null, false);
   const q = normalizeArabic(String(req.query.text || ''));
   const stateFilter = String(req.query.state || '');
   const catFilter = req.query.category_id ? Number(req.query.category_id) : null;
+  const personFilter = req.query.person_id ? Number(req.query.person_id) : null;
+  const reportFilter = String(req.query.report || '');
+  const crewFilter = String(req.query.crew || '');
+  const dataFilter = String(req.query.data_state || '');
+  const dateFrom = String(req.query.date_from || '');
+  const dateTo = String(req.query.date_to || '');
 
   const rows = store.data.voyages
     .filter((v) => !v.is_deleted && store.voyageMatchesScope(v, scopeUser))
     .filter((v) => !catFilter || v.category_id === catFilter)
-    .map((v) => voyageDetailDict(v))
+    .filter((v) => !personFilter || (v.member_ids || []).includes(personFilter))
+    .filter((v) => !dateFrom || (v.start_at || '').slice(0, 10) >= dateFrom)
+    .filter((v) => !dateTo || (v.start_at || '').slice(0, 10) <= dateTo)
+    .map((v) => {
+      const d = voyageDetailDict(v);
+      return { ...d, warnings: voyageDataWarnings(v.start_at, v.end_at, v.sea_hours, v.nautical_miles) };
+    })
     .filter((v) => !stateFilter || v.state.key === stateFilter)
+    .filter((v) => !reportFilter || (reportFilter === 'with' ? Boolean(v.success_report_id) : !v.success_report_id))
+    .filter((v) => !crewFilter || (crewFilter === 'with' ? (v.members?.length || 0) > 0 : (v.members?.length || 0) === 0))
+    .filter((v) => {
+      if (!dataFilter) return true;
+      const complete = v.sea_hours !== null && v.sea_hours !== undefined && v.nautical_miles !== null && v.nautical_miles !== undefined;
+      return dataFilter === 'complete' ? complete : !complete;
+    })
     .filter((v) => !q || normalizeArabic(`${v.name} ${v.topic} ${v.category_name} ${v.notes}`).includes(q))
     .sort((a, b) => b.start_at.localeCompare(a.start_at));
 
@@ -1572,7 +1626,7 @@ app.get('/api/voyages/:vid', (req, res) => {
   store.require(getAuth(req).currentUser, 'view');
   const v = store.data.voyages.find((x) => x.id === Number(req.params.vid) && !x.is_deleted);
   if (!v) throw new AppError('الطلعة غير موجودة.', 404);
-  res.json(voyageDetailDict(v));
+  res.json({ ...voyageDetailDict(v), warnings: voyageDataWarnings(v.start_at, v.end_at, v.sea_hours, v.nautical_miles) });
 });
 
 function parseOptionalNumber(val: unknown, label: string): number | null {
@@ -1848,7 +1902,7 @@ app.post('/api/lookups/:kind', (req, res) => {
     crew_category: req.body?.crew_category ? String(req.body.crew_category) : 'other',
     branch_id: req.body?.branch_id ? Number(req.body.branch_id) : null,
     department_id: req.body?.department_id ? Number(req.body.department_id) : null,
-    pool: req.body?.pool ? String(req.body.pool) : '',
+    pool: req.body?.in_both ? 'both' : req.body?.pool ? String(req.body.pool) : kind === 'voyage_crew' ? 'voyage' : 'main',
   };
   store.data.lookups.push(item);
   store.audit(me, 'lookup_add', kind, item.id, `إضافة إلى قائمة (${kind}): ${name}`);
@@ -1866,11 +1920,45 @@ app.put('/api/lookups/:kind/:item_id', (req, res) => {
   if (req.body?.rank !== undefined) item.rank = String(req.body.rank || '').trim();
   if (req.body?.branch_id !== undefined) item.branch_id = req.body.branch_id ? Number(req.body.branch_id) : null;
   if (req.body?.department_id !== undefined) item.department_id = req.body.department_id ? Number(req.body.department_id) : null;
-  if (req.body?.pool !== undefined) item.pool = String(req.body.pool || '').trim();
+  if (req.body?.in_both !== undefined) {
+    item.pool = req.body.in_both ? 'both' : kind === 'voyage_crew' ? 'voyage' : 'main';
+  } else if (req.body?.pool !== undefined) {
+    item.pool = String(req.body.pool || '').trim();
+  }
   if (req.body?.crew_category !== undefined) item.crew_category = String(req.body.crew_category || 'other');
   store.audit(me, 'lookup_update', kind, item.id, `تعديل عنصر قائمة (${kind}): ${item.name}`);
   store.save();
   res.json({ ok: true });
+});
+
+app.get('/api/lookups/:kind/:item_id/usage', (req, res) => {
+  store.require(getAuth(req).currentUser, 'view');
+  const kind = parseLookupKind(req.params.kind);
+  const id = Number(req.params.item_id);
+  const usage: string[] = [];
+  if (kind === 'entity') {
+    const cnt = store.data.records.filter(
+      (r) => !r.is_deleted && (r.origin_entity_id === id || r.recipient_entity_id === id || (r.directed_entity_ids || []).includes(id) || (r.recipient_entity_ids || []).includes(id))
+    ).length;
+    if (cnt) usage.push(`${cnt} سجل (مكاتبة/إشارة)`);
+  } else if (kind === 'branch' || kind === 'department' || kind === 'person' || kind === 'position') {
+    const recCnt = store.data.records.filter((r) => !r.is_deleted && (r.targets?.[kind] || []).includes(id)).length;
+    if (recCnt) usage.push(`${recCnt} توزيعة في السجلات`);
+    if (kind === 'person') {
+      const vCnt = store.data.voyages.filter((v) => !v.is_deleted && (v.member_ids || []).includes(id)).length;
+      if (vCnt) usage.push(`${vCnt} طلعة إبحار`);
+    }
+  } else if (kind === 'company') {
+    const cnt = store.data.visits.filter((v) => !v.is_deleted && v.company_id === id).length;
+    if (cnt) usage.push(`${cnt} زيارة`);
+  } else if (kind === 'visit_type') {
+    const cnt = store.data.visits.filter((v) => !v.is_deleted && v.visit_type_id === id).length;
+    if (cnt) usage.push(`${cnt} زيارة`);
+  } else if (kind === 'voyage_category') {
+    const cnt = store.data.voyages.filter((v) => !v.is_deleted && v.category_id === id).length;
+    if (cnt) usage.push(`${cnt} طلعة إبحار`);
+  }
+  res.json({ usage });
 });
 
 app.post('/api/lookups/:kind/:item_id/move', (req, res) => {
@@ -2051,6 +2139,8 @@ app.get('/api/audit/export-excel', (req, res) => {
   res.send(buf);
 });
 
+let customAutoBackupDir = '';
+
 app.get('/api/backup/info', (req, res) => {
   store.require(getAuth(req).currentUser, 'backup');
   const activeSessions = Array.from(sessions.values()).map((s) => {
@@ -2062,19 +2152,31 @@ app.get('/api/backup/info', (req, res) => {
       last_seen: nowIso(),
     };
   });
+  const defaultBakDir = path.join(DATA_DIR, 'backups');
   res.json({
     storage: { mode: 'web-json', data_dir: DATA_DIR },
     backup_status: { last_backup: store.data.audit.find((a) => a.action === 'backup')?.timestamp || null },
     paths: {
       database: STORE_PATH,
       attachments: ATTACH_DIR,
-      backups: path.join(DATA_DIR, 'backups'),
+      backups: defaultBakDir,
+      auto_backup_dir: customAutoBackupDir || defaultBakDir,
       exports: path.join(DATA_DIR, 'exports'),
       logs: path.join(DATA_DIR, 'logs'),
     },
     active_sessions: activeSessions,
-    web_sessions_count: sessions.size,
+    active_web_sessions: sessions.size,
   });
+});
+
+app.put('/api/backup/auto-dir', (req, res) => {
+  const me = store.require(getAuth(req).currentUser, 'backup');
+  const raw = String(req.body?.path || '').trim();
+  customAutoBackupDir = raw;
+  const eff = customAutoBackupDir || path.join(DATA_DIR, 'backups');
+  store.audit(me, 'backup_config', 'backup', null, `تحديث مجلد النسخ الاحتياطي الأسبوعي: ${eff}`);
+  store.save();
+  res.json({ ok: true, auto_backup_dir: eff });
 });
 
 app.post('/api/backup/inspect', uploadMem.single('file'), (req, res) => {

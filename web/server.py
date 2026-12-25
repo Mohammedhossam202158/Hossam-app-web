@@ -1356,6 +1356,10 @@ def api_list_visits(
     text: str = "",
     company_id: int | None = None,
     visit_type_id: int | None = None,
+    responsible_id: int | None = None,
+    branch_id: int | None = None,
+    department_id: int | None = None,
+    scope: str = "",
     report: str = "",
     date_from: str | None = None,
     date_to: str | None = None,
@@ -1365,6 +1369,10 @@ def api_list_visits(
         rows,
         company_id=company_id,
         visit_type_id=visit_type_id,
+        responsible_id=responsible_id,
+        branch_id=branch_id,
+        department_id=department_id,
+        scope=scope or "",
         report=report or "",
         date_from=_parse_date(date_from),
         date_to=_parse_date(date_to),
@@ -1435,18 +1443,44 @@ def api_visit_unlink_record(vid: int, kind: str = "correspondence", record_id: i
 
 
 # ---------------------------------------------------------------- Voyages & Crew Reports
+def _attach_voyage_warnings(v: dict) -> dict:
+    try:
+        st = v.get("start_at")
+        en = v.get("end_at")
+        if st and en:
+            v["warnings"] = voyages.data_warnings(st, en, v.get("hours"), v.get("miles"))
+        else:
+            v["warnings"] = []
+    except Exception:
+        v["warnings"] = []
+    return v
+
+
 @app.get("/api/voyages")
 def api_list_voyages(
     text: str = "",
     state: str = "",
     category_id: int | None = None,
+    person_id: int | None = None,
     report: str = "",
     crew: str = "",
     data_state: str = "",
+    date_from: str | None = None,
+    date_to: str | None = None,
 ):
-    rows = voyages.list_voyages(text=text, category_id=category_id, state=state or None, scoped=True)
-    if report or crew or data_state:
-        rows = voyages.filter_voyages(rows, report=report, crew=crew, data=data_state)
+    rows = voyages.list_voyages(
+        text=text,
+        category_id=category_id,
+        state=state or None,
+        date_from=_parse_date(date_from),
+        date_to=_parse_date(date_to),
+        with_links=bool(person_id),
+        scoped=True,
+    )
+    if person_id or report or crew or data_state:
+        rows = voyages.filter_voyages(rows, person_id=person_id, report=report, crew=crew, data=data_state)
+    for r in rows:
+        _attach_voyage_warnings(r)
     return _clean({"rows": rows, "summary": voyages.summarize(rows)})
 
 
@@ -1498,6 +1532,7 @@ def api_get_voyage(vid: int):
     out = voyages.get_voyage(vid)
     out["links"] = voyages.get_voyage_links(vid)
     out["members"] = voyages.get_members(vid)
+    _attach_voyage_warnings(out)
     return _clean(out)
 
 
@@ -1626,7 +1661,7 @@ def api_list_lookups(kind: str, active_only: bool = True, text: str = ""):
 @app.post("/api/lookups/{kind}")
 def api_add_lookup(kind: str, payload: dict[str, Any]):
     kwargs: dict[str, Any] = {}
-    for k in ("branch_id", "department_id", "rank", "crew_category", "pool"):
+    for k in ("branch_id", "department_id", "rank", "crew_category", "pool", "in_both"):
         if k in payload and payload[k] not in ("", None):
             kwargs[k] = payload[k]
     item_id = sv.lookup_add(kind, str(payload.get("name") or "").strip(), **kwargs)
@@ -1636,11 +1671,17 @@ def api_add_lookup(kind: str, payload: dict[str, Any]):
 @app.put("/api/lookups/{kind}/{item_id}")
 def api_update_lookup(kind: str, item_id: int, payload: dict[str, Any]):
     kwargs: dict[str, Any] = {}
-    for k in ("branch_id", "department_id", "rank", "crew_category", "pool"):
+    for k in ("branch_id", "department_id", "rank", "crew_category", "pool", "in_both"):
         if k in payload:
             kwargs[k] = payload[k] if payload[k] != "" else None
     sv.lookup_update(kind, item_id, str(payload.get("name") or "").strip(), **kwargs)
     return {"ok": True}
+
+
+@app.get("/api/lookups/{kind}/{item_id}/usage")
+def api_lookup_usage(kind: str, item_id: int):
+    security.require("view")
+    return {"usage": sv.lookup_usage(kind, item_id)}
 
 
 @app.post("/api/lookups/{kind}/{item_id}/active")
@@ -1807,6 +1848,7 @@ def api_backup_info():
             "database": str(db.DB_PATH),
             "attachments": str(db.ATTACH_DIR),
             "backups": str(sv.default_backup_dir()),
+            "auto_backup_dir": str(sv.auto_backup_dir()),
             "exports": str(db.EXPORT_DIR),
             "logs": str(getattr(db, "LOG_DIR", getattr(db, "LOGS_DIR", db.DATA_DIR / "logs"))),
         },
@@ -1821,6 +1863,14 @@ def api_backup_info():
         ],
         "active_web_sessions": web_count,
     })
+
+
+@app.put("/api/backup/auto-dir")
+def api_set_auto_backup_dir(payload: dict[str, Any]):
+    security.require("backup")
+    raw = str(payload.get("path") or "").strip()
+    new_dir = sv.set_auto_backup_dir(raw or None)
+    return {"ok": True, "auto_backup_dir": str(new_dir)}
 
 
 @app.post("/api/backup/inspect")

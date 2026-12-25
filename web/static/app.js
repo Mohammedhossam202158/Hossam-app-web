@@ -3254,21 +3254,26 @@
   }
 
   // ---------------------------------------------------------------- 5. Visits (Desktop VisitsPage Parity)
-  const visitFilter = { seg: "all", showFilters: false, text: "", company_id: "", visit_type_id: "", report: "", date_from: "", date_to: "" };
+  const visitFilter = { seg: "all", showFilters: false, text: "", company_id: "", visit_type_id: "", responsible_id: "", branch_id: "", department_id: "", scope: "", report: "", date_from: "", date_to: "" };
 
   async function renderVisits(root) {
     const p = new URLSearchParams();
     if (visitFilter.text) p.set("text", visitFilter.text);
     if (visitFilter.company_id) p.set("company_id", visitFilter.company_id);
     if (visitFilter.visit_type_id) p.set("visit_type_id", visitFilter.visit_type_id);
+    if (visitFilter.responsible_id) p.set("responsible_id", visitFilter.responsible_id);
+    if (visitFilter.branch_id) p.set("branch_id", visitFilter.branch_id);
+    if (visitFilter.department_id) p.set("department_id", visitFilter.department_id);
+    if (visitFilter.scope) p.set("scope", visitFilter.scope);
     if (visitFilter.report) p.set("report", visitFilter.report);
     if (visitFilter.date_from) p.set("date_from", visitFilter.date_from);
     if (visitFilter.date_to) p.set("date_to", visitFilter.date_to);
 
-    const [data, companies, types] = await Promise.all([
+    const [data, companies, types, lks] = await Promise.all([
       api(`/api/visits?${p.toString()}`),
       api("/api/lookups/company?active_only=true"),
       api("/api/lookups/visit_type?active_only=true"),
+      loadRecordLookups(),
     ]);
     const allRows = data.rows || [];
     const matchSeg = (v, s) => {
@@ -3324,11 +3329,36 @@
             ${(types.rows || []).map((t) => `<option value="${t.id}" ${String(visitFilter.visit_type_id) === String(t.id) ? "selected" : ""}>${esc(t.name)}</option>`).join("")}
           </select>
         </label>
+        <label class="field"><span>الشخص (المسؤول/هدف)</span>
+          <select name="responsible_id">
+            <option value="">الكل</option>
+            ${lks.persons.map((p) => `<option value="${p.id}" ${String(visitFilter.responsible_id) === String(p.id) ? "selected" : ""}>${esc(p.label || p.name)}</option>`).join("")}
+          </select>
+        </label>
+        <label class="field"><span>الفرع</span>
+          <select name="branch_id">
+            <option value="">كل الأفرع</option>
+            ${lks.branches.map((b) => `<option value="${b.id}" ${String(visitFilter.branch_id) === String(b.id) ? "selected" : ""}>${esc(b.name)}</option>`).join("")}
+          </select>
+        </label>
+        <label class="field"><span>القسم</span>
+          <select name="department_id">
+            <option value="">كل الأقسام</option>
+            ${lks.departments.map((d) => `<option value="${d.id}" ${String(visitFilter.department_id) === String(d.id) ? "selected" : ""}>${esc(d.name)}</option>`).join("")}
+          </select>
+        </label>
+        <label class="field"><span>النطاق</span>
+          <select name="scope">
+            <option value="">الكل</option>
+            <option value="general" ${visitFilter.scope === "general" ? "selected" : ""}>زيارة عامة</option>
+            <option value="specific" ${visitFilter.scope === "specific" ? "selected" : ""}>محددة لجهات</option>
+          </select>
+        </label>
         <label class="field"><span>حالة التقرير</span>
           <select name="report">
             <option value="">الكل</option>
-            <option value="missing" ${visitFilter.report === "missing" ? "selected" : ""}>بدون تقرير نجاح</option>
-            <option value="has" ${visitFilter.report === "has" ? "selected" : ""}>لها تقرير نجاح</option>
+            <option value="without" ${visitFilter.report === "without" ? "selected" : ""}>بدون تقرير نجاح</option>
+            <option value="with" ${visitFilter.report === "with" ? "selected" : ""}>لها تقرير نجاح</option>
           </select>
         </label>
         <label class="field"><span>من تاريخ</span><input type="date" name="date_from" value="${esc(visitFilter.date_from)}" /></label>
@@ -3387,13 +3417,17 @@
       visitFilter.text = String(fd.get("text") || "").trim();
       visitFilter.company_id = String(fd.get("company_id") || "");
       visitFilter.visit_type_id = String(fd.get("visit_type_id") || "");
+      visitFilter.responsible_id = String(fd.get("responsible_id") || "");
+      visitFilter.branch_id = String(fd.get("branch_id") || "");
+      visitFilter.department_id = String(fd.get("department_id") || "");
+      visitFilter.scope = String(fd.get("scope") || "");
       visitFilter.report = String(fd.get("report") || "");
       visitFilter.date_from = String(fd.get("date_from") || "");
       visitFilter.date_to = String(fd.get("date_to") || "");
       renderVisits(root);
     });
     $("#btn-visit-reset", root).addEventListener("click", () => {
-      Object.assign(visitFilter, { seg: "all", text: "", company_id: "", visit_type_id: "", report: "", date_from: "", date_to: "" });
+      Object.assign(visitFilter, { seg: "all", text: "", company_id: "", visit_type_id: "", responsible_id: "", branch_id: "", department_id: "", scope: "", report: "", date_from: "", date_to: "" });
       renderVisits(root);
     });
     const addBtn = $("#btn-add-visit", root);
@@ -3535,6 +3569,7 @@
     const v = existing || { start_date: today, end_date: today };
     const tArr = Array.isArray(v.targets) ? v.targets : [];
     const selB = new Set(tArr.filter((x) => x.type === "branch").map((x) => x.id));
+    const selD = new Set(tArr.filter((x) => x.type === "department").map((x) => x.id));
     const selP = new Set(tArr.filter((x) => x.type === "person").map((x) => x.id));
     const selPos = new Set(tArr.filter((x) => x.type === "position").map((x) => x.id));
     const curRoType = v.report_owner?.type || v.report_owner_type || "";
@@ -3574,6 +3609,7 @@
               <option value="">— غير محدد —</option>
               <option value="person" ${curRoType === "person" ? "selected" : ""}>شخص</option>
               <option value="branch" ${curRoType === "branch" ? "selected" : ""}>فرع</option>
+              <option value="department" ${curRoType === "department" ? "selected" : ""}>قسم</option>
               <option value="position" ${curRoType === "position" ? "selected" : ""}>عمل إضافي</option>
             </select>
           </label>
@@ -3585,12 +3621,18 @@
         </div>
 
         <div class="detail-section">
-          <h4>جهات الزيارة (الأفرع / الأشخاص / الأعمال الإضافية)</h4>
+          <h4>جهات الزيارة (الأفرع / الأقسام / الأشخاص / الأعمال الإضافية)</h4>
           <div class="form-stack">
             <div>
               <div class="muted" style="font-size:12px;margin-bottom:4px">الأفرع:</div>
               <div class="chip-list">
                 ${lks.branches.map((b) => `<label class="chip-check"><input type="checkbox" name="t_branch" value="${b.id}" ${selB.has(b.id) ? "checked" : ""} /> ${esc(b.name)}</label>`).join("") || `<span class="muted">لا توجد أفرع</span>`}
+              </div>
+            </div>
+            <div>
+              <div class="muted" style="font-size:12px;margin-bottom:4px">الأقسام:</div>
+              <div class="chip-list">
+                ${lks.departments.map((d) => `<label class="chip-check"><input type="checkbox" name="t_department" value="${d.id}" ${selD.has(d.id) ? "checked" : ""} /> ${esc(d.name)}</label>`).join("") || `<span class="muted">لا توجد أقسام</span>`}
               </div>
             </div>
             <div>
@@ -3619,7 +3661,7 @@
     const roType = $("#vf-ro-type", modal);
     const roId = $("#vf-ro-id", modal);
     const fillOwnerOpts = (preselectId) => {
-      const map = { person: lks.persons, branch: lks.branches, position: lks.positions };
+      const map = { person: lks.persons, branch: lks.branches, department: lks.departments, position: lks.positions };
       const arr = map[roType.value] || [];
       roId.innerHTML = `<option value="">— اختر —</option>` + arr.map((x) => `<option value="${x.id}" ${String(preselectId || "") === String(x.id) ? "selected" : ""}>${esc(x.name)}</option>`).join("");
     };
@@ -3632,6 +3674,7 @@
       const fd = new FormData(e.target);
       const targets = {
         branch: fd.getAll("t_branch").map(Number).filter(Boolean),
+        department: fd.getAll("t_department").map(Number).filter(Boolean),
         person: fd.getAll("t_person").map(Number).filter(Boolean),
         position: fd.getAll("t_position").map(Number).filter(Boolean),
       };
@@ -3760,10 +3803,17 @@
     const p = new URLSearchParams();
     if (voyageState.text) p.set("text", voyageState.text);
     if (voyageState.category_id) p.set("category_id", voyageState.category_id);
+    if (voyageState.person_id) p.set("person_id", voyageState.person_id);
+    if (voyageState.report) p.set("report", voyageState.report);
+    if (voyageState.crew) p.set("crew", voyageState.crew);
+    if (voyageState.data_state) p.set("data_state", voyageState.data_state);
+    if (voyageState.date_from) p.set("date_from", voyageState.date_from);
+    if (voyageState.date_to) p.set("date_to", voyageState.date_to);
 
-    const [data, cats] = await Promise.all([
+    const [data, cats, crewRes] = await Promise.all([
       api(`/api/voyages?${p.toString()}`),
       api("/api/lookups/voyage_category?active_only=true"),
+      api("/api/lookups/voyage_crew?active_only=true").catch(() => ({ rows: [] })),
     ]);
     const allRows = data.rows || [];
     const curState = voyageState.state || "";
@@ -3806,13 +3856,42 @@
       </div>
 
       <form id="voy-filter-form" class="adv-filters ${voyageState.showFilters ? "" : "hidden"}">
-        <label class="field"><span>بحث نصي</span><input type="search" name="text" value="${esc(voyageState.text)}" placeholder="الاسم أو الموضوع أو رقم البند..." /></label>
+        <label class="field"><span>بحث نصي</span><input type="search" name="text" value="${esc(voyageState.text || "")}" placeholder="الاسم أو الموضوع أو رقم البند..." /></label>
         <label class="field"><span>البند</span>
           <select name="category_id">
             <option value="">كل البنود</option>
-            ${(cats.rows || []).map((c) => `<option value="${c.id}" ${String(voyageState.category_id) === String(c.id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+            ${(cats.rows || []).map((c) => `<option value="${c.id}" ${String(voyageState.category_id || "") === String(c.id) ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
           </select>
         </label>
+        <label class="field"><span>المشارك</span>
+          <select name="person_id">
+            <option value="">كل الطاقم</option>
+            ${(crewRes.rows || []).map((p) => `<option value="${p.id}" ${String(voyageState.person_id || "") === String(p.id) ? "selected" : ""}>${esc(p.label || p.name)}</option>`).join("")}
+          </select>
+        </label>
+        <label class="field"><span>تقرير النجاح</span>
+          <select name="report">
+            <option value="">الكل</option>
+            <option value="with" ${voyageState.report === "with" ? "selected" : ""}>بتقرير نجاح</option>
+            <option value="without" ${voyageState.report === "without" ? "selected" : ""}>بلا تقرير نجاح</option>
+          </select>
+        </label>
+        <label class="field"><span>كشف المشاركين</span>
+          <select name="crew">
+            <option value="">الكل</option>
+            <option value="with" ${voyageState.crew === "with" ? "selected" : ""}>بها مشاركون</option>
+            <option value="without" ${voyageState.crew === "without" ? "selected" : ""}>بلا مشاركين</option>
+          </select>
+        </label>
+        <label class="field"><span>بيانات الإبحار</span>
+          <select name="data_state">
+            <option value="">الكل</option>
+            <option value="complete" ${voyageState.data_state === "complete" ? "selected" : ""}>مكتملة (ساعات وأميال)</option>
+            <option value="missing" ${voyageState.data_state === "missing" ? "selected" : ""}>ناقصة</option>
+          </select>
+        </label>
+        <label class="field"><span>من تاريخ</span><input type="date" name="date_from" value="${esc(voyageState.date_from || "")}" /></label>
+        <label class="field"><span>إلى تاريخ</span><input type="date" name="date_to" value="${esc(voyageState.date_to || "")}" /></label>
         <div class="actions-row" style="align-self:end">
           <button type="submit" class="btn btn-primary btn-sm">تصفية</button>
           <button type="button" id="btn-voy-reset" class="btn btn-ghost btn-sm">مسح الفلاتر</button>
@@ -3825,12 +3904,15 @@
           <tbody>
             ${rows.length ? rows.map((v) => `
               <tr>
-                <td><strong>${esc(v.name)}</strong></td>
+                <td>
+                  <strong>${esc(v.name)}</strong>
+                  ${(v.warnings || []).length ? `<div style="margin-top:3px"><span class="badge badge-warning" title="${esc(v.warnings.join(" | "))}">⚠ ${v.warnings.length} تنبيه بيانات</span></div>` : ""}
+                </td>
                 <td>${esc(v.category || v.category_name || "—")}</td>
                 <td>${esc(v.topic || "—")}</td>
                 <td>${esc(v.start_at)}</td>
                 <td>${esc(v.end_at)}</td>
-                <td>${esc(v.sea_hours ?? "—")} س / ${esc(v.nautical_miles ?? "—")} ميل</td>
+                <td>${esc(v.sea_hours ?? v.hours ?? "—")} س / ${esc(v.nautical_miles ?? v.miles ?? "—")} ميل</td>
                 <td><span class="badge ${v.state.key === "completed" ? "badge-success" : v.state.key === "needs_completion" ? "badge-danger" : "badge-info"}">${esc(v.state.label)}</span></td>
                 <td>
                   <div class="actions-row">
@@ -3862,10 +3944,16 @@
       const fd = new FormData(e.target);
       voyageState.text = String(fd.get("text") || "").trim();
       voyageState.category_id = String(fd.get("category_id") || "");
+      voyageState.person_id = String(fd.get("person_id") || "");
+      voyageState.report = String(fd.get("report") || "");
+      voyageState.crew = String(fd.get("crew") || "");
+      voyageState.data_state = String(fd.get("data_state") || "");
+      voyageState.date_from = String(fd.get("date_from") || "");
+      voyageState.date_to = String(fd.get("date_to") || "");
       renderVoyages(root);
     });
     $("#btn-voy-reset", root).addEventListener("click", () => {
-      Object.assign(voyageState, { text: "", state: "", category_id: "" });
+      Object.assign(voyageState, { text: "", state: "", category_id: "", person_id: "", report: "", crew: "", data_state: "", date_from: "", date_to: "" });
       renderVoyages(root);
     });
     const addBtn = $("#btn-add-voyage", root);
@@ -4020,10 +4108,16 @@
           <div><span class="muted">الموضوع:</span> <strong>${esc(v.topic || "—")}</strong></div>
           <div><span class="muted">البداية:</span> <strong>${esc(v.start_at)}</strong></div>
           <div><span class="muted">النهاية:</span> <strong>${esc(v.end_at)}</strong></div>
-          <div><span class="muted">ساعات الإبحار:</span> <strong>${esc(v.sea_hours ?? "—")}</strong></div>
-          <div><span class="muted">الأميال البحرية:</span> <strong>${esc(v.nautical_miles ?? "—")}</strong></div>
+          <div><span class="muted">ساعات الإبحار:</span> <strong>${esc(v.sea_hours ?? v.hours ?? "—")}</strong></div>
+          <div><span class="muted">الأميال البحرية:</span> <strong>${esc(v.nautical_miles ?? v.miles ?? "—")}</strong></div>
           <div><span class="muted">الحالة:</span> <span class="badge ${v.state?.key === "completed" ? "badge-success" : v.state?.key === "needs_completion" ? "badge-danger" : "badge-info"}">${esc(v.state?.label || "—")}</span></div>
         </div>
+        ${(v.warnings || []).length ? `
+          <div style="padding:8px 12px;border-radius:8px;background:#fff7ed;border:1px solid #f59e0b;color:#92400e;font-size:12px">
+            <strong>⚠ تنبيهات بيانات الإبحار:</strong>
+            <ul style="margin:4px 0 0;padding-right:18px">${v.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>
+          </div>
+        ` : ""}
         ${v.notes ? `<div><span class="muted">ملاحظات:</span><div>${esc(v.notes)}</div></div>` : ""}
 
         <div class="actions-row" style="flex-wrap:wrap">
@@ -4386,16 +4480,25 @@
   async function openLookupEditModal(kind, item, onSaved) {
     const isPerson = kind === "person" || kind === "voyage_crew";
     const isDept = kind === "department";
-    const [brRes, depRes, posRes, curPosRes] = await Promise.all([
+    const [brRes, depRes, posRes, curPosRes, usageRes] = await Promise.all([
       (isPerson || isDept) ? api("/api/lookups/branch?active_only=true") : Promise.resolve({ rows: [] }),
       isPerson ? api("/api/lookups/department?active_only=true") : Promise.resolve({ rows: [] }),
       isPerson ? api("/api/lookups/position?active_only=true") : Promise.resolve({ rows: [] }),
       isPerson ? api(`/api/lookups/person/${item.id}/positions`) : Promise.resolve({ position_ids: [] }),
+      api(`/api/lookups/${kind}/${item.id}/usage`).catch(() => ({ usage: [] })),
     ]);
     const selPos = new Set(curPosRes.position_ids || []);
+    const usageList = usageRes.usage || [];
+    const curPool = item.pool || (kind === "voyage_crew" ? "voyage" : "main");
+    const curCat = item.crew_category || "other";
 
     openModal(`تعديل عنصر — ${item.label || item.name}`, `
       <form id="lk-edit-form" class="form-stack">
+        ${usageList.length ? `
+          <div style="padding:8px 12px;border-radius:8px;background:var(--surface-alt);border:1px solid var(--border);font-size:12px">
+            <strong>📊 مستخدم حالياً في:</strong> ${usageList.map((u) => esc(u)).join(" • ")}
+          </div>
+        ` : `<div class="muted" style="font-size:12px">غير مرتبط بسجلات حالياً.</div>`}
         <label class="field"><span>الاسم</span><input name="name" required value="${esc(item.name)}" /></label>
         ${isDept ? `
           <label class="field"><span>الفرع التابع له</span>
@@ -4407,6 +4510,13 @@
         ` : ""}
         ${isPerson ? `
           <div class="form-grid">
+            <label class="field"><span>التصنيف</span>
+              <select name="crew_category">
+                <option value="officer" ${curCat === "officer" ? "selected" : ""}>ضباط</option>
+                <option value="enlisted" ${curCat === "enlisted" ? "selected" : ""}>أفراد</option>
+                <option value="other" ${curCat === "other" ? "selected" : ""}>درجات أخرى</option>
+              </select>
+            </label>
             <label class="field"><span>الرتبة / الدرجة</span><input name="rank" value="${esc(item.rank || "")}" placeholder="مثال: رائد / نقيب..." /></label>
             <label class="field"><span>الفرع</span>
               <select name="branch_id">
@@ -4422,9 +4532,9 @@
             </label>
             <label class="field"><span>الظهور في القوائم</span>
               <select name="pool">
-                <option value="office" ${item.pool === "office" ? "selected" : ""}>طاقم السفينة (المكاتبات) فقط</option>
-                <option value="voyage" ${item.pool === "voyage" ? "selected" : ""}>طاقم طلعات الإبحار فقط</option>
-                <option value="both" ${item.pool === "both" ? "selected" : ""}>القائمتان معاً</option>
+                <option value="main" ${curPool === "main" ? "selected" : ""}>طاقم السفينة (المكاتبات) فقط</option>
+                <option value="voyage" ${curPool === "voyage" ? "selected" : ""}>طاقم طلعات الإبحار فقط</option>
+                <option value="both" ${curPool === "both" ? "selected" : ""}>القائمتان معاً (متاح في الطلعات والمكاتبات)</option>
               </select>
             </label>
           </div>
@@ -4450,7 +4560,10 @@
       if (isPerson) {
         body.department_id = fd.get("department_id") ? Number(fd.get("department_id")) : null;
         body.rank = String(fd.get("rank") || "").trim();
-        body.pool = String(fd.get("pool") || "office");
+        body.crew_category = String(fd.get("crew_category") || "other");
+        const poolVal = String(fd.get("pool") || "main");
+        body.pool = poolVal;
+        body.in_both = poolVal === "both";
       }
       try {
         await api(`/api/lookups/${kind}/${item.id}`, { method: "PUT", body });
@@ -4615,6 +4728,11 @@
             <div><span class="muted">النسخ الاحتياطية:</span> <code dir="ltr" style="unicode-bidi:isolate;word-break:break-all">${esc(paths.backups || "")}</code></div>
             <div><span class="muted">التصديرات:</span> <code dir="ltr" style="unicode-bidi:isolate;word-break:break-all">${esc(paths.exports || "")}</code></div>
           </div>
+          <form id="auto-bak-dir-form" class="actions-row" style="margin-bottom:12px;flex-wrap:wrap">
+            <span class="muted" style="font-size:12px">مجلد النسخ الأسبوعي:</span>
+            <input id="inp-auto-bak-dir" type="text" dir="ltr" value="${esc(paths.auto_backup_dir || paths.backups || "")}" style="flex:1;min-width:240px;padding:6px 10px;font-size:12px" placeholder="اتركه فارغاً للمسار الافتراضي" />
+            <button type="submit" class="btn btn-secondary btn-sm">حفظ المسار</button>
+          </form>
           ${sessions.length ? `
             <div class="table-wrap">
               <table>
@@ -4630,6 +4748,15 @@
     `;
 
     $("#btn-bak-refresh", root).addEventListener("click", () => renderBackupPage(root));
+    $("#auto-bak-dir-form", root)?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const val = ($("#inp-auto-bak-dir", root)?.value || "").trim();
+      try {
+        const res = await api("/api/backup/auto-dir", { method: "PUT", body: { path: val } });
+        toast(`تم تحديث مجلد النسخ الأسبوعي: ${res.auto_backup_dir || val}`, "success");
+        renderBackupPage(root);
+      } catch (ex) { toast(ex.message, "error"); }
+    });
     $("#btn-weekly-backup", root)?.addEventListener("click", async () => {
       try {
         const res = await api("/api/backup/weekly-now", { method: "POST" });
